@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from http.cookiejar import parse_ns_headers
 from time import time
 from typing import Any
@@ -15,6 +16,8 @@ import httpx
 
 from data_designer_gym.config import GymRequestConfig
 from data_designer_gym.conversion import _source_value
+
+_FEEDBACK_CALLBACKS: ContextVar[tuple[object, ...]] = ContextVar("gym_feedback_callbacks", default=())
 
 
 class GymCallError(ValueError):
@@ -25,6 +28,12 @@ class GymCallError(ValueError):
         self.kind = kind
         self.response = response
         self.http_status = http_status
+
+
+class _FeedbackCallbackError(Exception):
+    def __init__(self, error: Exception):
+        super().__init__(error)
+        self.error = error
 
 
 def _load_bearer_token(name: str) -> str:
@@ -67,6 +76,7 @@ class GymEpisode:
         self._client: httpx.AsyncClient | None = None
         self._close_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        self._feedback_callback_scope: object | None = None
         self._cookies: dict[str, str] = {}
         self._headers: dict[str, str] = {}
         self.cleanup_responses: list[dict] = []
@@ -91,6 +101,7 @@ class GymEpisode:
         headers: Mapping[str, str] | None = None,
     ) -> dict:
         """Send one JSON request. A caller can reuse its activation header on retry."""
+        self._check_feedback_callback()
         step = GymRequestConfig(route=request) if isinstance(request, str) else request
         if not isinstance(body, dict):
             raise GymCallError("request", "Gym request must be a JSON object")
@@ -111,8 +122,111 @@ class GymEpisode:
             self._retain_headers(step, result)
             return result
 
+    async def run_with_feedback(
+        self,
+        body: dict,
+        *,
+        activation_id: int,
+        on_checkpoint: Callable[[dict], Awaitable[str | None]],
+    ) -> dict:
+        """Run an OpenCode activation with an optional reply to its first tool result.
+
+        Callback errors propagate. Calling back into this episode raises RuntimeError.
+        """
+        self._check_feedback_callback()
+        if type(activation_id) is not int or activation_id < 1:
+            raise GymCallError("request", "activation_id must be a positive integer")
+        if not isinstance(body, dict):
+            raise GymCallError("request", "Gym request must be a JSON object")
+        metadata = body.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise GymCallError("request", "Gym request metadata must be a JSON object")
+        body = {**body, "metadata": {**(metadata or {}), "agent_tool_feedback": "first"}}
+
+        async with self._lock:
+            if self._client is None or self._close_task is not None:
+                raise RuntimeError("Gym calls require an active episode context")
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False, trust_env=False) as control:
+                try:
+                    return await asyncio.wait_for(
+                        self._run_feedback(self._client, control, body, activation_id, on_checkpoint),
+                        timeout=self._timeout,
+                    )
+                except _FeedbackCallbackError as exc:
+                    callback_error = exc.error
+                except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+                    raise GymCallError("timeout", "Gym execution deadline exceeded") from exc
+                except httpx.HTTPError as exc:
+                    raise GymCallError("transport", "Gym transport failed; request was not retried") from exc
+                raise callback_error
+
+    async def _run_feedback(
+        self,
+        client: httpx.AsyncClient,
+        control: httpx.AsyncClient,
+        body: dict,
+        activation_id: int,
+        on_checkpoint: Callable[[dict], Awaitable[str | None]],
+    ) -> dict:
+        activation = asyncio.create_task(
+            self._post(
+                client,
+                GymRequestConfig(route="/v1/responses"),
+                body,
+                headers={"X-Ng-Agent-Activation": str(activation_id)},
+            )
+        )
+        reply_started = asyncio.Event()
+        feedback = asyncio.create_task(self._reply_to_checkpoint(control, activation_id, on_checkpoint, reply_started))
+        try:
+            done, _ = await asyncio.wait((activation, feedback), return_when=asyncio.FIRST_COMPLETED)
+            if feedback in done:
+                feedback.result()
+            result = await activation
+            if reply_started.is_set() and result.get("status") == "completed":
+                await feedback
+            return result
+        finally:
+            for task in (feedback, activation):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(feedback, activation, return_exceptions=True)
+
+    async def _reply_to_checkpoint(
+        self,
+        client: httpx.AsyncClient,
+        activation_id: int,
+        on_checkpoint: Callable[[dict], Awaitable[str | None]],
+        reply_started: asyncio.Event,
+    ) -> None:
+        route = GymRequestConfig(route="/v1/agent_sessions/tool_feedback")
+        while True:
+            result = await self._post(client, route, {"activation_id": activation_id}, retain_cookies=False)
+            checkpoint = result.get("checkpoint")
+            if checkpoint is not None:
+                break
+            await asyncio.sleep(0.1)
+        if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("id"), str) or not checkpoint["id"]:
+            raise GymCallError("response", "Gym returned an invalid tool feedback checkpoint")
+        scope = self._feedback_callback_scope = object()
+        token = _FEEDBACK_CALLBACKS.set((*_FEEDBACK_CALLBACKS.get(), scope))
+        try:
+            text = await on_checkpoint(checkpoint)
+        except (asyncio.TimeoutError, httpx.HTTPError) as exc:
+            raise _FeedbackCallbackError(exc) from exc
+        finally:
+            _FEEDBACK_CALLBACKS.reset(token)
+            self._feedback_callback_scope = None
+        if text is not None and (not isinstance(text, str) or not 0 < len(text) <= 8192):
+            raise GymCallError("request", "Tool feedback must be null or a string of 1 to 8192 characters")
+        reply = {"activation_id": activation_id, "checkpoint_id": checkpoint["id"], "text": text}
+        reply_started.set()
+        if (await self._post(client, route, reply, retain_cookies=False)).get("accepted") is not True:
+            raise GymCallError("response", "Gym did not accept the tool feedback reply")
+
     async def close(self) -> list[dict[str, str]]:
         """Finish teardown once and return any failed cleanup steps."""
+        self._check_feedback_callback()
         if self._client is None:
             return self.cleanup_errors
         if self._close_task is None:
@@ -127,6 +241,10 @@ class GymEpisode:
         if cancelled:
             raise asyncio.CancelledError
         return self.cleanup_errors
+
+    def _check_feedback_callback(self) -> None:
+        if self._feedback_callback_scope in _FEEDBACK_CALLBACKS.get():
+            raise RuntimeError("A feedback callback cannot call back into the same GymEpisode")
 
     def _retain_headers(self, step: GymRequestConfig, result: dict) -> None:
         for header, path in step.response_headers.items():
@@ -146,6 +264,7 @@ class GymEpisode:
         *,
         headers: Mapping[str, str] | None = None,
         allow_empty: bool = False,
+        retain_cookies: bool = True,
     ) -> dict:
         # Carry Gym cookies between the configured resource and agent hosts.
         client.cookies.clear()
@@ -162,7 +281,8 @@ class GymEpisode:
                 self._tokens[token_env] = _load_bearer_token(token_env)
             call_headers["Authorization"] = f"Bearer {self._tokens[token_env]}"
         response = await client.request(step.method, endpoint + step.route, json=body, headers=call_headers)
-        self._retain_cookies(response)
+        if retain_cookies:
+            self._retain_cookies(response)
         try:
             value = response.json()
             json.dumps(value, allow_nan=False)
