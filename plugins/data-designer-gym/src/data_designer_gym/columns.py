@@ -7,31 +7,18 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
-from http.cookiejar import parse_ns_headers
 from threading import BoundedSemaphore
-from time import time
 from typing import Any
 from uuid import uuid4
 
-import httpx
 from data_designer.config.scheduling import SchedulingMetadata
 from data_designer.engine.column_generators.generators.base import ColumnGenerator, ColumnGeneratorCellByCell
 
 from data_designer_gym.config import GymColumnConfig, GymHarnessColumnConfig, GymRequestConfig, GymResourceColumnConfig
 from data_designer_gym.conversion import _json_compatible, _json_value, _source_value
+from data_designer_gym.episode import GymCallError, GymEpisode, _load_bearer_token
 
 logger = logging.getLogger(__name__)
-
-
-class GymCallError(ValueError):
-    """A request, transport, protocol, or incomplete harness failure."""
-
-    def __init__(self, kind: str, reason: str, *, response: Any = None, http_status: int | None = None):
-        super().__init__(reason)
-        self.kind = kind
-        self.response = response
-        self.http_status = http_status
 
 
 def gym_request_from_row(data: dict, config: GymRequestConfig) -> dict:
@@ -147,14 +134,8 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             steps.extend((*self.config.session.initialize, *self.config.session.cleanup))
         self._tokens = {}
         for step in steps:
-            if step.bearer_token_env is None:
-                continue
-            token = os.environ.get(step.bearer_token_env)
-            if not token:
-                raise ValueError(f"missing Gym credential environment variable: {step.bearer_token_env}")
-            if not token.isascii() or "\r" in token or "\n" in token:
-                raise ValueError("Gym credentials must contain valid HTTP header values")
-            self._tokens[step.bearer_token_env] = token
+            if step.bearer_token_env is not None:
+                self._tokens[step.bearer_token_env] = _load_bearer_token(step.bearer_token_env)
         column_key = hashlib.sha256(self.config.name.encode()).hexdigest()[:16]
         self._artifact_dir = self.base_dataset_path / "gym" / column_key
         self._artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -186,8 +167,6 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
         response = None
         answer = None
         acquired = False
-        cookies: dict[str, str] = {}
-        headers: dict[str, str] = {}
         cleanup_requests = []
         try:
             row_id = _json_compatible(_source_value(data, self.config.row_id_column), self.config.row_id_column)
@@ -213,13 +192,18 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             except asyncio.TimeoutError as exc:
                 raise GymCallError("queue_timeout", "Gym admission deadline exceeded before sending a request") from exc
             acquired = True
-            async with httpx.AsyncClient(
-                timeout=self.config.timeout, follow_redirects=False, trust_env=False
-            ) as client:
-                try:
-                    # Cleanup must also run after a partially successful initialization.
+            episode = GymEpisode(
+                self.config.endpoint,
+                timeout=self.config.timeout,
+                cleanup=cleanup_requests,
+                cleanup_timeout=self.config.session.cleanup_timeout if self.config.session else 10,
+                bearer_token_env=self.config.bearer_token_env,
+                bearer_tokens=self._tokens,
+            )
+            try:
+                async with episode:
                     response = await asyncio.wait_for(
-                        self._execute(client, setup_requests, request, cookies, headers, evidence),
+                        self._execute(episode, setup_requests, request, evidence),
                         timeout=self.config.timeout,
                     )
                     if isinstance(self.config, GymHarnessColumnConfig):
@@ -230,32 +214,25 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
                     ):
                         evidence.update(gym_episode_outcome(response))
                     evidence["status"] = "completed"
-                finally:
                     if cleanup_requests:
-                        if evidence["status"] == "completed":
-                            evidence.update(failure_stage="cleanup", failure_route=None)
-                        errors, cancelled = await self._cleanup_shielded(client, cleanup_requests, cookies, headers)
-                        if errors:
-                            if evidence["status"] == "completed":
-                                evidence["failure_route"] = errors[0]["route"]
-                            evidence["cleanup_errors"] = errors
-                            evidence["status"] = "failed"
-                            evidence["failure_kind"] = "cleanup"
-                            evidence["failure_reason"] = "Gym session cleanup failed"
-                            answer = None
-                        if cancelled:
-                            raise asyncio.CancelledError
+                        evidence.update(failure_stage="cleanup", failure_route=None)
+            finally:
+                if episode.cleanup_errors:
+                    evidence["cleanup_errors"] = episode.cleanup_errors
+                    if evidence["status"] == "completed":
+                        evidence.update(status="failed", failure_route=episode.cleanup_errors[0]["route"])
+                        answer = None
         except asyncio.CancelledError:
             evidence.update(status="cancelled", failure_kind="cancelled", failure_reason="Gym call was cancelled")
             raise
         except GymCallError as exc:
-            evidence.update(failure_kind=exc.kind, failure_reason=str(exc), http_status=exc.http_status)
+            evidence.update(failure_kind=exc.kind, failure_reason=str(exc))
+            if exc.kind not in ("cleanup", "timeout", "transport"):
+                evidence["http_status"] = exc.http_status
             if exc.response is not None:
                 response = exc.response
-        except (asyncio.TimeoutError, httpx.TimeoutException):
+        except asyncio.TimeoutError:
             evidence.update(failure_kind="timeout", failure_reason="Gym execution deadline exceeded")
-        except httpx.HTTPError:
-            evidence.update(failure_kind="transport", failure_reason="Gym transport failed; request was not retried")
         except (ValueError, TypeError) as exc:
             evidence.update(failure_kind="request", failure_reason=str(exc))
         finally:
@@ -327,107 +304,17 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             await asyncio.sleep(delay)
             delay = min(delay * 2, 0.25)
 
-    async def _execute(self, client, setup_requests, request, cookies, headers, evidence) -> dict:
+    async def _execute(self, episode: GymEpisode, setup_requests, request, evidence) -> dict:
         """Initialize row-local services, then execute the main request once."""
         for step, body in setup_requests:
             evidence.update(failure_stage="initialize", failure_route=step.route)
             try:
-                result = await self._post(client, step, body, cookies, headers)
+                await episode.call(step, body)
             except GymCallError as exc:
                 exc.response = None
                 raise
-            for header, path in step.response_headers.items():
-                try:
-                    value = _source_value(result, path)
-                except ValueError as exc:
-                    raise GymCallError(
-                        "response", "initialization did not return the configured session token"
-                    ) from exc
-                if not isinstance(value, str) or not value or not value.isascii() or "\r" in value or "\n" in value:
-                    raise GymCallError("response", "initialization returned an invalid session token")
-                headers[header] = value
         evidence.update(failure_stage="execute", failure_route=self.config.route)
-        return await self._post(client, self.config, request, cookies, headers)
-
-    async def _post(self, client, step, body, cookies, headers, *, allow_empty=False) -> dict:
-        """Call a configured route and validate its JSON response."""
-        # Explicitly carry Gym cookies between the configured resource and agent hosts.
-        client.cookies.clear()
-        client.cookies.update(cookies)
-        endpoint = step.endpoint or self.config.endpoint
-        token_env = step.bearer_token_env
-        if token_env is None and endpoint == self.config.endpoint:
-            token_env = self.config.bearer_token_env
-        auth = {"Authorization": f"Bearer {self._tokens[token_env]}"} if token_env else {}
-        response = await client.request(step.method, endpoint + step.route, json=body, headers=headers | auth)
-        # Deleted cookies are absent from HTTPX's response cookie jar.
-        for parts in parse_ns_headers(response.headers.get_list("set-cookie")):
-            name, _ = parts[0]
-            attributes = dict(parts[1:])
-            if "max-age" in attributes:
-                try:
-                    expired = int(attributes["max-age"]) <= 0
-                except (TypeError, ValueError):
-                    continue
-            else:
-                expires = attributes.get("expires")
-                expired = expires is not None and expires <= time()
-            if expired:
-                # Let HTTPX validate the deletion's origin as a live cookie.
-                live = [parts[0], ("max-age", "60")]
-                live.extend((key, value) for key, value in parts[1:] if key not in {"max-age", "expires"})
-                header = "; ".join(key if value is None else f"{key}={value}" for key, value in live)
-                validation = httpx.Response(
-                    response.status_code,
-                    headers=[(b"set-cookie", header.encode(response.headers.encoding))],
-                    request=response.request,
-                )
-                if name in validation.cookies:
-                    cookies.pop(name, None)
-        cookies.update({cookie.name: cookie.value for cookie in response.cookies.jar})
-        try:
-            value = response.json()
-            json.dumps(value, allow_nan=False)
-            valid_json = True
-        except ValueError:
-            value = {"body_text": response.text}
-            valid_json = False
-        if not 200 <= response.status_code < 300:
-            kind = "server" if response.status_code >= 500 else "http"
-            raise GymCallError(
-                kind, f"Gym returned HTTP {response.status_code}", response=value, http_status=response.status_code
-            )
-        if allow_empty and response.status_code == 204:
-            return {}
-        if not valid_json or not isinstance(value, dict):
-            raise GymCallError(
-                "response", "Gym must return a JSON object", response=value, http_status=response.status_code
-            )
-        return value
-
-    async def _cleanup(self, client, cleanup_requests, cookies, headers) -> list[dict]:
-        """Attempt every cleanup step with its own deadline."""
-        errors = []
-        for step, body in cleanup_requests:
-            try:
-                await asyncio.wait_for(
-                    self._post(client, step, body, cookies, headers, allow_empty=True),
-                    timeout=self.config.session.cleanup_timeout,
-                )
-            except (ValueError, httpx.HTTPError, asyncio.TimeoutError) as exc:
-                errors.append({"route": step.route, "failure_kind": getattr(exc, "kind", "cleanup")})
-        return errors
-
-    async def _cleanup_shielded(self, client, cleanup_requests, cookies, headers) -> tuple[list[dict], bool]:
-        """Finish bounded cleanup before propagating repeated cancellation."""
-        cleanup = asyncio.create_task(self._cleanup(client, cleanup_requests, cookies, headers))
-        cancelled = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                cancelled = True
-        return cleanup.result(), cancelled
+        return await episode.call(self.config, request)
 
 
 class GymResourceColumnGenerator(GymColumnGenerator, ColumnGeneratorCellByCell[GymResourceColumnConfig]):
