@@ -2,6 +2,8 @@
 
 This demo pauses an OpenCode 2.3.2 activation after a synthetic `read` tool call. The callback checks that the model has received exactly one request, then returns feedback text or `None`. Both cases use a scripted model inside a Docker sandbox with networking disabled.
 
+Gym acknowledges each reply after OpenCode consumes it. A callback can use another episode client. Calls into the same episode raise immediately, and callback errors propagate to the caller.
+
 ## Run
 
 Check out the Gym and DataDesignerPlugins revisions listed in the paired draft PRs. Set `GYM_ROOT` to the absolute path of that Gym checkout. Use Docker with a Linux amd64 or arm64 engine, Python 3.13.14 or newer for Gym, and uv 0.13.4 or newer.
