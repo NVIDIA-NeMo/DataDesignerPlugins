@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
+from data_designer.engine.models.clients.adapters.openai_compatible import OpenAICompatibleClient
+from data_designer.engine.models.clients.types import AssistantMessage, ChatCompletionResponse
 from data_designer.engine.models.facade import ModelFacade
 from data_designer.engine.testing import make_stub_completion_response
 from pydantic import ValidationError
@@ -18,7 +22,7 @@ from test_multimodal_sdg import ScriptedInference, fixture_config
 from test_multimodal_sections import SectionInference
 from workflow_test_utils import ScriptedTransport, generate_candidates, install_inference
 
-from data_designer_retrieval_sdg.multimodal import JudgeModels, MultimodalSDGConfig, run_multimodal_sdg
+from data_designer_retrieval_sdg.multimodal import JudgeModels, MultimodalSDGConfig, models, run_multimodal_sdg
 from data_designer_retrieval_sdg.multimodal.bounds import RequestTooLarge, check_request, validate_deployment
 from data_designer_retrieval_sdg.multimodal.inference import Request
 from data_designer_retrieval_sdg.multimodal.models import ContextSummary, TOCConfirmation
@@ -45,6 +49,66 @@ class RecordingCompletion:
             }
         )
         return await self.transport.complete(facade, messages, **kwargs)
+
+
+class ConcurrentClientTransport:
+    """Measure real admitted requests below Data Designer's concurrency limiter."""
+
+    def __init__(self):
+        self.inference = SectionInference()
+        self.active = 0
+        self.peak = 0
+        self.calls = []
+
+    async def complete(self, client, request):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await asyncio.sleep(0.02)
+            content = request.messages[0]["content"]
+            text = "\n".join(item["text"] for item in content if item["type"] == "text")
+            schema = json.loads(text.split("<response_schema>\n")[1].split("\n</response_schema>")[0])
+            title = schema["title"]
+            model = (
+                models.QueryBatch.for_slot_count(schema["properties"]["queries"]["minItems"])
+                if title.startswith("QueryBatch")
+                else getattr(models, title)
+            )
+            self.calls.append((title, client.provider_name, request))
+            response = self.inference.generate(
+                [Request(text.split("\n\n* Your response must be in JSON format.")[0], model, "judge")]
+            )[0]
+            return ChatCompletionResponse(message=AssistantMessage(content=response.model_dump_json()))
+        finally:
+            self.active -= 1
+
+
+def test_judge_columns_share_deployment_concurrency_without_losing_settings(tmp_path):
+    config = fixture_config(tmp_path).model_copy(update={"summary_count": 2, "concurrency": 1})
+    config.judges = JudgeModels(
+        **{
+            stage: config.judge.model_copy(update={"temperature": index / 10, "max_tokens": 512 + index})
+            for index, stage in enumerate(JudgeModels.model_fields)
+        }
+    )
+    transport = ConcurrentClientTransport()
+    with patch.object(OpenAICompatibleClient, "acompletion", autospec=True, side_effect=transport.complete):
+        assert run_multimodal_sdg(config).is_file()
+    schemas = {
+        "QueryMetadata": "query_metadata",
+        "SelfSufficiencyJudgment": "self_sufficiency",
+        "RelevanceJudgment": "relevance",
+        "Localization": "localization",
+    }
+    counts = Counter(title for title, _, _ in transport.calls)
+    assert all(counts[title] >= 2 for title in schemas)
+    assert transport.peak == 1
+    assert len({provider for _, provider, _ in transport.calls}) == 1
+    for title, _, request in transport.calls:
+        if title in schemas:
+            settings = config.model_for("judge", schemas[title])
+            assert request.temperature == settings.temperature
+            assert request.max_tokens == settings.max_tokens
 
 
 class TOCRecordingCompletion:

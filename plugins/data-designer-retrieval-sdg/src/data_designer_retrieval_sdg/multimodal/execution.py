@@ -90,16 +90,19 @@ def model_configurations(config: MultimodalSDGConfig) -> tuple[list[dd.ModelConf
         config: Generator and active judge settings with request concurrency.
 
     Returns:
-        Native models and providers sharing stage aliases, with repeated readiness
-        probes disabled after the workflow-level check.
+        Native models with stage aliases and shared providers for identical endpoint
+        and credential settings. Data Designer limits requests by provider and model,
+        independently of each alias's inference settings. Readiness is checked once
+        at workflow entry.
     """
-    models, providers = [], []
+    models, providers = [], {}
     for role, settings in {"generator": config.generator, **config.active_judges()}.items():
         model, provider = model_configuration(settings, config.concurrency, skip_health_check=True)
-        model.alias = model.provider = provider.name = role
+        provider.name = role
+        shared_provider = providers.setdefault((settings.endpoint, settings.credential_env), provider)
+        model.alias, model.provider = role, shared_provider.name
         models.append(model)
-        providers.append(provider)
-    return models, providers
+    return models, list(providers.values())
 
 
 def stage_builder(stage: Stage, config: MultimodalSDGConfig) -> dd.DataDesignerConfigBuilder:
@@ -526,7 +529,7 @@ def build_workflow(
     artifact_path = artifact_path.resolve()
     identity_data = run_identity(config, sources, contexts)
     write_json(artifact_path / "identity.json", identity_data)
-    verify_boundaries(artifact_path)
+    verify_boundaries(artifact_path, config)
     designer = DataDesigner(
         artifact_path=artifact_path,
         secret_resolver=EnvironmentResolver(),
@@ -548,27 +551,9 @@ def build_workflow(
         [artifact(file, input_state.parent) for file in seed_artifacts(input_state.parent)],
     )
     workflow = designer.compose_workflow(name="multimodal")
-    metadata = verify_stage_metadata(artifact_path)
-    if metadata is not None and len(metadata.stages) > len(stages):
-        raise ValueError("Data Designer resume metadata has unexpected stages; existing output is preserved")
-    upstream_fingerprint = None
     for index, stage in enumerate(stages):
         stage_path = artifact_path / "multimodal" / f"stage-{index}-{stage.name}"
-        if config.resume and (stage_path / "recovery").exists():
-            recovery_state(stage_path, input_seed, stage, config)
         builder = stage_builder(stage, config)
-        if metadata is not None and index < len(metadata.stages):
-            upstream_fingerprint = verify_resume_stage(
-                metadata,
-                index,
-                stage,
-                builder,
-                input_seed,
-                identity,
-                upstream_fingerprint,
-                run_config.buffer_size,
-                artifact_path / "multimodal",
-            )
         if index == 0:
             builder.with_seed_dataset(dd.LocalFileSeedSource(path=str(input_seed)))
         workflow.add_stage(
@@ -605,8 +590,11 @@ def generate_candidates(
         Candidates, including rejections, and complete context/slot outcomes.
     """
 
-    workflow = build_workflow(config, sources, contexts, artifact_path=config.output_dir / "data_designer")
+    artifact_path = config.output_dir / "data_designer"
+    workflow = build_workflow(config, sources, contexts, artifact_path=artifact_path)
+    preserve_workflow_metadata(artifact_path)
     result = workflow.run(resume=ResumeMode.IF_POSSIBLE if config.resume else ResumeMode.NEVER)
+    (artifact_path / "multimodal/workflow-metadata.resume.json").unlink(missing_ok=True)
     state = json.loads(result.get_stage_output_path(result.final_stage_name).with_name("state.json").read_text())
     if config.failed_record_policy == "skip":
         write_json(
@@ -706,11 +694,12 @@ def verify_artifact_manifest(manifest: Path, root: Path, files: list[Path]) -> N
         raise ValueError(f"Data Designer boundary integrity failure: {root}") from exc
 
 
-def verify_boundaries(artifact_path: Path, *, require_complete: bool = False) -> None:
+def verify_boundaries(artifact_path: Path, config: MultimodalSDGConfig, *, require_complete: bool = False) -> None:
     """Verify initial inputs and stage evidence before checkpoint or completed-bundle reuse.
 
     Args:
         artifact_path: Run-owned Data Designer artifact directory.
+        config: Current graph and resolved native checkpoint settings.
         require_complete: Require the final query-judgment boundary for a completed run.
 
     Raises:
@@ -740,6 +729,69 @@ def verify_boundaries(artifact_path: Path, *, require_complete: bool = False) ->
     for manifest in sorted(artifact_path.glob("multimodal/stage-*/boundary/integrity.json")):
         stage_path = manifest.parent.parent
         verify_artifact_manifest(manifest, stage_path, boundary_artifacts(stage_path))
+    if metadata is not None:
+        verify_resume_stages(artifact_path, config, metadata, identity)
+
+
+def verify_resume_stages(
+    artifact_path: Path, config: MultimodalSDGConfig, metadata: WorkflowMetadata, identity: str
+) -> None:
+    """Check the saved graph and dataset checkpoints before any readiness probe.
+
+    Args:
+        artifact_path: Run-owned Data Designer artifact directory.
+        config: Current workflow and native run settings.
+        metadata: Structurally validated saved workflow, including any recovered suffix.
+        identity: Frozen input and callback identity.
+
+    Raises:
+        ValueError: A saved stage or recovery attempt cannot be reused safely.
+    """
+    from data_designer_retrieval_sdg.multimodal.stages import workflow_stages
+
+    stages = workflow_stages(config)
+    if len(metadata.stages) > len(stages):
+        raise ValueError("Data Designer resume metadata has unexpected stages; existing output is preserved")
+    seed = artifact_path / "inputs" / identity / "seed.parquet"
+    upstream = None
+    for index, stage in enumerate(stages[: len(metadata.stages)]):
+        stage_path = artifact_path / "multimodal" / f"stage-{index}-{stage.name}"
+        upstream = verify_resume_stage(
+            metadata,
+            index,
+            stage,
+            stage_builder(stage, config),
+            seed,
+            identity,
+            upstream,
+            config.resolved_run_config(),
+            artifact_path / "multimodal",
+        )
+        if (stage_path / "recovery").exists():
+            recovery_state(stage_path, seed, stage, config)
+        seed = stage_path / "boundary/seed.parquet"
+
+
+def preserve_workflow_metadata(artifact_path: Path) -> None:
+    """Keep validated metadata recoverable while native resume rewrites stage prefixes.
+
+    Data Designer 0.9.7 writes only the stages visited so far, including on reuse.
+    Publish the full checkpoint atomically before entering native execution, then
+    restore that same checkpoint if an earlier resume stopped in its saved-stage walk.
+    The snapshot remains on interruption and is removed only after workflow success.
+
+    Args:
+        artifact_path: Validated run-owned Data Designer artifact directory.
+    """
+    metadata = verify_stage_metadata(artifact_path)
+    if metadata is None:
+        return
+    workflow = artifact_path / "multimodal"
+    with tempfile.TemporaryDirectory(prefix=".sdg-", dir=workflow) as directory:
+        for name in ("workflow-metadata.resume.json", "workflow-metadata.json"):
+            temporary = Path(directory) / name
+            write_json(temporary, metadata.model_dump(mode="json"))
+            os.replace(temporary, workflow / name)
 
 
 def workflow_stage_fingerprint(
@@ -799,6 +851,18 @@ def verify_stage_metadata(artifact_path: Path) -> WorkflowMetadata | None:
     location = saved_stages[0].name if saved_stages else workflow.name
     try:
         metadata = WorkflowMetadata.model_validate_json(metadata_path.read_text())
+        snapshot_path = workflow / "workflow-metadata.resume.json"
+        if snapshot_path.exists():
+            snapshot = WorkflowMetadata.model_validate_json(snapshot_path.read_text())
+            if len(metadata.stages) < len(snapshot.stages):
+                if (
+                    not metadata.stages
+                    or metadata.model_dump(exclude={"stages"}) != snapshot.model_dump(exclude={"stages"})
+                    or metadata.stages != snapshot.stages[: len(metadata.stages)]
+                    or any(stage.status != "completed" for stage in metadata.stages)
+                ):
+                    raise ValueError("Workflow checkpoint is not a reused-stage prefix of its saved snapshot")
+                metadata = snapshot
         identity = fingerprint(json.loads((artifact_path / "identity.json").read_text()))
         if metadata.name != "multimodal" or metadata.library_version != get_library_version():
             raise ValueError("Workflow identity differs")
@@ -859,7 +923,7 @@ def verify_resume_stage(
     seed: Path,
     identity: str,
     upstream_fingerprint: str | None,
-    buffer_size: int,
+    run_config: dd.RunConfig,
     workflow_path: Path,
 ) -> str:
     """Compare a saved stage against the current graph before native resume can mutate it.
@@ -872,7 +936,7 @@ def verify_resume_stage(
         seed: Expected immutable input seed.
         identity: Current frozen callback version.
         upstream_fingerprint: Verified predecessor identity.
-        buffer_size: Resolved native row-group size required for dataset resume.
+        run_config: Resolved native settings required for dataset resume.
         workflow_path: Directory containing the saved stage.
 
     Returns:
@@ -907,10 +971,10 @@ def verify_resume_stage(
                 raise ValueError("Dataset builder differs from its stage")
             required = {
                 **compiled.fingerprint(),
-                "buffer_size": buffer_size,
+                "buffer_size": run_config.buffer_size,
                 "target_num_records": count,
                 "original_target_num_records": count,
-                "preserve_dropped_columns": True,
+                "preserve_dropped_columns": run_config.preserve_dropped_columns,
             }
             if not isinstance(dataset, dict) or any(dataset.get(key) != value for key, value in required.items()):
                 raise ValueError("Dataset checkpoint differs from its stage")

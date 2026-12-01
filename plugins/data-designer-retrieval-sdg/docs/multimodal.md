@@ -320,6 +320,11 @@ dependencies unchanged.
 Inspect `data_designer/multimodal/workflow-metadata.json` and its named stage
 directories for status, configurations, saved responses, and errors. Resume reuses
 successful stages and resumes incomplete stages from Data Designer checkpoints.
+During resume, `workflow-metadata.resume.json` preserves the validated checkpoint
+while Data Designer walks saved stages. If that walk is interrupted, the next
+resume uses the snapshot only when the current metadata matches its completed
+stage prefix. Newer progress takes precedence, and the snapshot is removed after
+the workflow succeeds.
 
 If a saved batch contains only some expected rows, explicit resume retries those
 missing rows through a separate Data Designer run. Each affected stage gets at most one
@@ -333,7 +338,9 @@ integrity checks. Resume requires the code and dependencies that created the run
 start a new output directory after changing them. If saved responses or boundaries
 lack matching workflow metadata, resume stops before regenerating anything.
 An unfinished stage with saved responses also requires its Data Designer
-`metadata.json`. Preserve the directory for investigation; do not delete responses
+`metadata.json`. Saved graph and dataset settings are checked before model readiness
+probes, including the resolved `run_config.preserve_dropped_columns` value. Preserve
+the directory for investigation; do not delete responses
 or edit progress metadata to bypass these checks.
 
 A completed run verifies its artifacts and returns the existing handoff. Bundle

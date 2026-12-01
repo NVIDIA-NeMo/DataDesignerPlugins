@@ -148,7 +148,7 @@ def test_skip_after_validation_retries_preserves_export_and_resume(tmp_path, mon
         assert "query_id" not in failure
         assert report["generation_failures"]["excluded_query_ids"] == 0
         assert "after_generation_failures" not in report["funnel"]
-    verify_boundaries(config.output_dir / "data_designer")
+    verify_boundaries(config.output_dir / "data_designer", config)
     files = {p: digest(p) for p in config.output_dir.rglob("*") if p.is_file()}
     calls = completion.await_count
     assert run_multimodal_sdg(config.model_copy(update={"resume": True})) == handoff

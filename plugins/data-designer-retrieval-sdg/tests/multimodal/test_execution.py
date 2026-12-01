@@ -6,12 +6,13 @@
 import base64
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from data_designer.config import RunConfig
+from data_designer.interface import composite_workflow
 from data_designer.interface.errors import DataDesignerGenerationError
 from test_multimodal_sdg import fixture_config
 from test_multimodal_sections import SectionInference
@@ -364,9 +365,17 @@ class InterruptedQueries(CorpusInference):
 
 
 @pytest.mark.parametrize("batch_size", [1, 30, 64])
-def test_workflow_partial_stage_never_exports_missing_queries_and_can_resume(tmp_path, monkeypatch, batch_size):
+@pytest.mark.parametrize("preserve_dropped_columns", [True, False])
+def test_workflow_partial_stage_never_exports_missing_queries_and_can_resume(
+    tmp_path, monkeypatch, batch_size, preserve_dropped_columns
+):
     config = fixture_config(tmp_path).model_copy(
-        update={"summary_count": 2, "concurrency": 1, "batch_size": batch_size}
+        update={
+            "summary_count": 2,
+            "concurrency": 1,
+            "batch_size": batch_size,
+            "run_config": RunConfig(preserve_dropped_columns=preserve_dropped_columns),
+        }
     )
     (tmp_path / "page.png").rename(tmp_path / "page.bin")
     config.sources_file.write_text(config.sources_file.read_text().replace("page.png", "page.bin"))
@@ -393,6 +402,76 @@ def test_workflow_partial_stage_never_exports_missing_queries_and_can_resume(tmp
     calls = len(inference.requests)
     assert run_multimodal_sdg(config.model_copy(update={"resume": True})).is_file()
     assert len(inference.requests) == calls
+
+
+class InterruptCheckpointWrite:
+    """Interrupt after native resume writes one of its reused-stage prefixes."""
+
+    def __init__(self, stage_count):
+        self.stage_count = stage_count
+        self.write = composite_workflow._write_workflow_metadata
+
+    def __call__(self, workflow_path, metadata):
+        self.write(workflow_path, metadata)
+        if len(metadata["stages"]) == self.stage_count:
+            raise KeyboardInterrupt("Interrupted saved-stage walk")
+
+
+def test_resume_survives_repeated_interruptions_while_reusing_stages(tmp_path, monkeypatch):
+    config = fixture_config(tmp_path).model_copy(update={"summary_count": 2, "concurrency": 1, "batch_size": 1})
+    inference = InterruptedQueries()
+    install_inference(monkeypatch, inference)
+    with pytest.raises(RuntimeError, match="missing or duplicate"):
+        run_multimodal_sdg(config)
+    saved = {path: digest(path) for path in config.output_dir.rglob("parquet-files/*.parquet")}
+    calls = len(inference.requests)
+    queries = sum(issubclass(request.schema, models.QueryBatch) for request in inference.requests)
+    inference.fail = False
+    resumed = config.model_copy(update={"resume": True})
+    for stage_count in (1, 2):
+        with (
+            patch.object(composite_workflow, "_write_workflow_metadata", InterruptCheckpointWrite(stage_count)),
+            pytest.raises(KeyboardInterrupt, match="Interrupted saved-stage walk"),
+        ):
+            run_multimodal_sdg(resumed)
+        assert len(inference.requests) == calls
+    # Advance beyond the snapshot, then interrupt again. The next resume must keep
+    # the newly recovered query stage instead of restoring the older failed record.
+    with (
+        patch.object(composite_workflow, "_write_workflow_metadata", InterruptCheckpointWrite(4)),
+        pytest.raises(KeyboardInterrupt, match="Interrupted saved-stage walk"),
+    ):
+        run_multimodal_sdg(resumed)
+    assert sum(issubclass(request.schema, models.QueryBatch) for request in inference.requests) == queries + 1
+    assert run_multimodal_sdg(resumed).is_file()
+    assert sum(issubclass(request.schema, models.QueryBatch) for request in inference.requests) == queries + 1
+    assert all(digest(path) == checksum for path, checksum in saved.items())
+    assert not (config.output_dir / "data_designer/multimodal/workflow-metadata.resume.json").exists()
+
+
+@pytest.mark.parametrize("changed_file", ["workflow-metadata.json", "workflow-metadata.resume.json"])
+def test_interrupted_resume_snapshot_does_not_hide_corrupt_metadata(tmp_path, monkeypatch, changed_file):
+    config = fixture_config(tmp_path).model_copy(update={"summary_count": 2, "concurrency": 1, "batch_size": 1})
+    inference = InterruptedQueries()
+    completion = install_inference(monkeypatch, inference)
+    with pytest.raises(RuntimeError, match="missing or duplicate"):
+        run_multimodal_sdg(config)
+    resumed = config.model_copy(update={"resume": True})
+    with (
+        patch.object(composite_workflow, "_write_workflow_metadata", InterruptCheckpointWrite(1)),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run_multimodal_sdg(resumed)
+    path = config.output_dir / "data_designer/multimodal" / changed_file
+    metadata = json.loads(path.read_text())
+    metadata["stages"][0]["fingerprint"] = "0" * 64
+    path.write_text(json.dumps(metadata))
+    saved = {path: digest(path) for path in config.output_dir.rglob("*") if path.is_file()}
+    completion.reset_mock()
+    with pytest.raises(ValueError, match="metadata.*preserved"):
+        run_multimodal_sdg(resumed)
+    completion.assert_not_awaited()
+    assert {path: digest(path) for path in config.output_dir.rglob("*") if path.is_file()} == saved
 
 
 def test_directory_workflow_resume_preserves_prepared_inputs_and_successful_rows(tmp_path, monkeypatch):

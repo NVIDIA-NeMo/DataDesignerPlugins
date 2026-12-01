@@ -333,7 +333,7 @@ def run_multimodal_sdg(config: MultimodalSDGConfig) -> Path:
         if root.exists():
             write_json(root / "identity.json", identity)
         if (root / "complete.json").exists():
-            verify_boundaries(root / "data_designer", require_complete=True)
+            verify_boundaries(root / "data_designer", config, require_complete=True)
             complete = json.loads((root / "complete.json").read_text())
             for record in complete["artifacts"]:
                 path = root / record["path"]
@@ -341,7 +341,7 @@ def run_multimodal_sdg(config: MultimodalSDGConfig) -> Path:
                     raise ValueError("Completed run integrity failure")
             return root / "bundle/generation_result.json"
         if (root / "data_designer").exists():
-            verify_boundaries(root / "data_designer")
+            verify_boundaries(root / "data_designer", config)
         check_models(config)
         write_json(root / "identity.json", identity)
         frozen = []

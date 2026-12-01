@@ -19,7 +19,7 @@ image paths inside source records resolve relative to their JSONL file.
 | `generator`, `judge` | Required | Generator settings and default judge settings, described below. |
 | `judges` | `{}` | Optional complete model settings for individual judgment stages. |
 | `contexts_file` | `null` | Explicit context JSONL; replaces automatic context grouping. |
-| `concurrency` | `8` | Model-call concurrency, from 1 to 128. |
+| `concurrency` | `8` | Maximum concurrent model calls per endpoint, credential reference, and model ID, from 1 to 128. Columns sharing these settings share the limit. |
 | `batch_size` | `30` | Seed batch size and default Data Designer row-group size, from 1 to 128. |
 | `run_config` | `{}` | Native Data Designer `RunConfig` overrides, including retry settings. Omitted retry fields use Data Designer defaults. |
 | `failed_record_policy` | `error` | Use `skip` to record exhausted model-validation failures and continue with usable records. |
