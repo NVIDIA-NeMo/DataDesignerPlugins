@@ -176,6 +176,12 @@ builder.add_column(GymResourceColumnConfig(
 
 `response_fields` maps output names to dot-separated JSON object paths. On a resource column it replaces the inline `response_json` with the projection. Missing optional paths become null; `{}` keeps an empty inline object. Omitting the option preserves the existing full resource response. The full response remains in the attempt artifact in every case. Harness columns can also set `response_fields` to add projected `response_json` to their existing evidence column without changing the answer text.
 
+Set `row_addressable_artifacts=True` to group attempts under `gym/<column key>/<row directory>/`. The directory uses an escaped row ID with a hash suffix, or a hash for long IDs. The relative `artifact` value locates the attempt within the DD dataset. Each attempt keeps its own filename.
+
+The cell and artifact include a UTC `started_at` and monotonic `elapsed_s` in seconds. Timing starts after admission and covers setup, the request, and cleanup. Failures before admission have null timings. Transport failures and execution timeouts also record `exception_type`.
+
+Set `inline_response=False` to omit `response_json` and expose an absolute `artifact_path` for downstream Python consumers on the same filesystem. Read the native payload from the artifact's `response` key. The cell still includes status and episode metadata, and harness columns still return their final answer. Use `response_fields` only with inline output.
+
 This calls a whole Gym-hosted episode. It does not move UserSim's conversation loop into DD or add a sandbox client. Prepare the native episode request separately; the task exporter still uses its existing Responses-based task format. Align the column timeout with the deployed server's episode deadline and cleanup budget.
 
 ### Live SQL example

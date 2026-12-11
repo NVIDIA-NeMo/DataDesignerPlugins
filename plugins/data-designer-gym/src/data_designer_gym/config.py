@@ -197,6 +197,8 @@ class GymColumnConfig(GymRequestConfig, SingleColumnConfig):
     max_parallel_requests: int = Field(default=4, ge=1)
     session: GymSessionConfig | None = None
     response_fields: dict[str, str] | None = None
+    row_addressable_artifacts: bool = False
+    inline_response: bool = True
 
     @model_validator(mode="after")
     def validate_column(self) -> GymColumnConfig:
@@ -209,6 +211,8 @@ class GymColumnConfig(GymRequestConfig, SingleColumnConfig):
         if self.response_headers:
             raise ValueError("response_headers are supported only for session initialization")
         if self.response_fields is not None:
+            if not self.inline_response:
+                raise ValueError("response_fields requires inline_response")
             if any(not key.strip() or key.strip() != key for key in self.response_fields):
                 raise ValueError("response field names must not be empty or contain surrounding whitespace")
             if any(not GymTaskProcessorConfig._is_source_path(path) for path in self.response_fields.values()):

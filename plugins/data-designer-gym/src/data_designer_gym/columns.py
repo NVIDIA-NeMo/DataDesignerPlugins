@@ -8,10 +8,13 @@ import hashlib
 import json
 import logging
 import os
+from datetime import datetime, timezone
 from http.cookiejar import parse_ns_headers
+from pathlib import Path
 from threading import BoundedSemaphore
-from time import time
+from time import monotonic, time
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -22,6 +25,25 @@ from data_designer_gym.config import GymColumnConfig, GymHarnessColumnConfig, Gy
 from data_designer_gym.conversion import _json_compatible, _json_value, _source_value
 
 logger = logging.getLogger(__name__)
+
+
+def _artifact_row_directory(row_id: str) -> str:
+    encoded = quote(row_id, safe="", errors="surrogatepass")
+    digest = hashlib.sha256(row_id.encode(errors="surrogatepass")).hexdigest()
+    return f"row-{encoded}-{digest[:16]}" if len(encoded) <= 200 else f"sha256-{digest}"
+
+
+def _write_artifact(artifact: Path, evidence: dict, request: Any, response: Any) -> None:
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    temporary = artifact.with_suffix(".tmp")
+    try:
+        temporary.write_text(
+            json.dumps({**evidence, "request": request, "response": response}, allow_nan=False),
+            encoding="utf-8",
+        )
+        temporary.replace(artifact)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class GymCallError(ValueError):
@@ -179,12 +201,16 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             "status": "failed",
             "row_id": None,
             "provenance": {},
+            "started_at": None,
+            "elapsed_s": None,
+            "exception_type": None,
             "failure_stage": "request",
             "failure_route": None,
         }
         request = None
         response = None
         answer = None
+        started = None
         acquired = False
         cookies: dict[str, str] = {}
         headers: dict[str, str] = {}
@@ -213,6 +239,8 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             except asyncio.TimeoutError as exc:
                 raise GymCallError("queue_timeout", "Gym admission deadline exceeded before sending a request") from exc
             acquired = True
+            started = monotonic()
+            evidence["started_at"] = datetime.now(timezone.utc).isoformat()
             async with httpx.AsyncClient(
                 timeout=self.config.timeout, follow_redirects=False, trust_env=False
             ) as client:
@@ -252,24 +280,34 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             evidence.update(failure_kind=exc.kind, failure_reason=str(exc), http_status=exc.http_status)
             if exc.response is not None:
                 response = exc.response
-        except (asyncio.TimeoutError, httpx.TimeoutException):
-            evidence.update(failure_kind="timeout", failure_reason="Gym execution deadline exceeded")
-        except httpx.HTTPError:
-            evidence.update(failure_kind="transport", failure_reason="Gym transport failed; request was not retried")
+        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+            evidence.update(
+                failure_kind="timeout",
+                failure_reason="Gym execution deadline exceeded",
+                exception_type=type(exc).__name__,
+            )
+        except httpx.HTTPError as exc:
+            evidence.update(
+                failure_kind="transport",
+                failure_reason="Gym transport failed; request was not retried",
+                exception_type=type(exc).__name__,
+            )
         except (ValueError, TypeError) as exc:
             evidence.update(failure_kind="request", failure_reason=str(exc))
         finally:
+            if started is not None:
+                evidence["elapsed_s"] = monotonic() - started
             if acquired:
                 self._slots.release()
-            artifact = self._artifact_dir / f"{attempt_id}.json"
+            artifact_dir = self._artifact_dir
+            if self.config.row_addressable_artifacts and evidence["row_id"] is not None:
+                artifact_dir /= _artifact_row_directory(evidence["row_id"])
+            artifact = artifact_dir / f"{attempt_id}.json"
             evidence["artifact"] = str(artifact.relative_to(self.base_dataset_path))
             if evidence["status"] == "completed":
                 evidence.update(failure_stage=None, failure_route=None)
             try:
-                artifact.write_text(
-                    json.dumps({**evidence, "request": request, "response": response}, allow_nan=False),
-                    encoding="utf-8",
-                )
+                await asyncio.to_thread(_write_artifact, artifact, evidence, request, response)
             except OSError:
                 evidence.update(
                     status="failed",
@@ -294,6 +332,9 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
                 "failure_stage",
                 "failure_route",
                 "http_status",
+                "started_at",
+                "elapsed_s",
+                "exception_type",
                 "artifact",
             )
         }
@@ -314,7 +355,9 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
                     )
                 }
             )
-        if isinstance(self.config, GymResourceColumnConfig) or self.config.response_fields is not None:
+        if not self.config.inline_response:
+            cell["artifact_path"] = str(artifact.absolute()) if evidence["artifact"] is not None else None
+        elif isinstance(self.config, GymResourceColumnConfig) or self.config.response_fields is not None:
             cell["response_json"] = json.dumps(project_response(response, self.config.response_fields))
         if isinstance(self.config, GymHarnessColumnConfig):
             return {**data, self.config.name: answer, self.config.evidence_column: cell}
