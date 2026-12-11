@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import partial
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -220,6 +221,50 @@ def test_resource_response_projection_keeps_full_artifact(service, resources, co
     assert service.response["result"]["transcript"] == ["large payload"]
 
 
+@pytest.mark.parametrize("row_id", ["seed-1", "../other/é", "a" * 300, 42])
+def test_row_addressable_artifacts_group_attempts(service, resources, config, row, row_id) -> None:
+    generator = GymResourceColumnGenerator(config.model_copy(update={"row_addressable_artifacts": True}), resources)
+    base = resources.artifact_storage.base_dataset_path
+    first, second = [generator.generate({**row, "id": row_id})["execution"] for _ in range(2)]
+    first_path, second_path = [Path(cell["artifact"]) for cell in (first, second)]
+    assert len(first_path.parts) == 4
+    assert first_path.parent == second_path.parent
+    assert first_path.name != second_path.name
+    assert (base / first_path).resolve().is_relative_to(base.resolve())
+    assert json.loads((base / first_path).read_text())["row_id"] == str(row_id)
+    assert (base / second_path).is_file()
+    assert list((base / first_path.parent).glob("*.tmp")) == []
+
+
+def test_artifact_only_retains_episode_metadata_and_timing(service, resources, config, row) -> None:
+    config = GymResourceColumnConfig.model_validate(
+        config.model_dump() | {"inline_response": False, "response_protocol": "gym-episode"}
+    )
+    service.response = {"result": {"reward": 0, "mask_sample": True, "trace": ["detail"]}}
+    service.delay = 0.02
+    cell = GymResourceColumnGenerator(config, resources).generate(row)["execution"]
+    assert "response_json" not in cell
+    assert cell["episode_status"] == "completed"
+    assert cell["reward"] == 0
+    assert cell["mask_sample"] is True
+    assert datetime.fromisoformat(cell["started_at"]).utcoffset() == timedelta(0)
+    assert cell["elapsed_s"] >= service.delay
+    path = Path(cell["artifact_path"])
+    assert path.is_absolute()
+    assert path == resources.artifact_storage.base_dataset_path / cell["artifact"]
+    artifact = json.loads(path.read_text())
+    assert artifact["response"] == service.response
+    assert artifact["started_at"] == cell["started_at"]
+    assert artifact["elapsed_s"] == cell["elapsed_s"]
+
+
+def test_artifact_only_rejects_inline_projection(config) -> None:
+    with pytest.raises(ValidationError, match="response_fields requires inline_response"):
+        GymResourceColumnConfig.model_validate(
+            config.model_dump() | {"inline_response": False, "response_fields": {"score": "result.score"}}
+        )
+
+
 @pytest.mark.parametrize(
     ("payload", "status", "reward", "mask", "kind", "terminal"),
     [
@@ -372,6 +417,8 @@ def test_request_failures_are_not_retried(service, resources, config, row, statu
     assert output["execution"]["failure_kind"] == kind
     assert output["execution"]["failure_stage"] == "execute"
     assert output["execution"]["failure_route"] == "/execute"
+    assert output["execution"]["elapsed_s"] > 0
+    assert output["execution"]["exception_type"] == ("ConnectError" if kind == "transport" else None)
     assert len(service.calls) == 1
 
 
@@ -484,6 +531,8 @@ def test_queue_deadline_is_distinct(service, resources, config, row) -> None:
     assert all(output["execution"]["failure_kind"] == "queue_timeout" for output in outputs[1:])
     assert all(output["execution"]["failure_stage"] == "admission" for output in outputs[1:])
     assert all(output["execution"]["failure_route"] is None for output in outputs[1:])
+    assert all(output["execution"]["started_at"] is None for output in outputs[1:])
+    assert all(output["execution"]["elapsed_s"] is None for output in outputs[1:])
     assert len(service.calls) == 1
 
 
