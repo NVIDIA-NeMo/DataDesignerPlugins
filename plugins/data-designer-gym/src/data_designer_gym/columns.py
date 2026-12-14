@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from contextlib import suppress
 from datetime import datetime, timezone
 from http.cookiejar import parse_ns_headers
 from pathlib import Path
@@ -42,8 +43,21 @@ def _write_artifact(artifact: Path, evidence: dict, request: Any, response: Any)
             encoding="utf-8",
         )
         temporary.replace(artifact)
-    finally:
-        temporary.unlink(missing_ok=True)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+async def _wait_through_cancellation(task: asyncio.Task) -> bool:
+    """Wait for a task without cancelling it or consuming its result."""
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait((task,))
+        except asyncio.CancelledError:
+            cancelled = True
+    return cancelled
 
 
 class GymCallError(ValueError):
@@ -306,19 +320,26 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             evidence["artifact"] = str(artifact.relative_to(self.base_dataset_path))
             if evidence["status"] == "completed":
                 evidence.update(failure_stage=None, failure_route=None)
+            write = asyncio.create_task(asyncio.to_thread(_write_artifact, artifact, evidence, request, response))
+            write_cancelled = await _wait_through_cancellation(write)
             try:
-                await asyncio.to_thread(_write_artifact, artifact, evidence, request, response)
-            except OSError:
+                write.result()
+            except OSError as exc:
                 evidence.update(
                     status="failed",
                     failure_kind="storage",
                     failure_reason="Could not persist Gym evidence",
                     failure_stage="storage",
                     failure_route=None,
+                    http_status=None,
+                    exception_type=type(exc).__name__,
                     artifact=None,
                 )
                 answer = None
-                logger.error("Could not persist Gym evidence for attempt %s", attempt_id)
+                logger.exception("Could not persist Gym evidence for attempt %s", attempt_id)
+            finally:
+                if write_cancelled:
+                    raise asyncio.CancelledError
         # JSON payloads stay lossless and Parquet-safe even with mixed SQL values or empty objects.
         cell = {
             key: evidence.get(key)
@@ -464,12 +485,7 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
     async def _cleanup_shielded(self, client, cleanup_requests, cookies, headers) -> tuple[list[dict], bool]:
         """Finish bounded cleanup before propagating repeated cancellation."""
         cleanup = asyncio.create_task(self._cleanup(client, cleanup_requests, cookies, headers))
-        cancelled = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                cancelled = True
+        cancelled = await _wait_through_cancellation(cleanup)
         return cleanup.result(), cancelled
 
 
