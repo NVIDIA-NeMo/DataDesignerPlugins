@@ -23,6 +23,7 @@ from data_designer.engine.testing.utils import assert_valid_plugin
 from data_designer.interface.data_designer import DataDesigner
 from pydantic import ValidationError
 
+from data_designer_gym import GymEpisode
 from data_designer_gym.columns import (
     GymCallError,
     GymHarnessColumnGenerator,
@@ -30,7 +31,7 @@ from data_designer_gym.columns import (
     final_assistant_answer,
     gym_request_from_row,
 )
-from data_designer_gym.config import GymHarnessColumnConfig, GymResourceColumnConfig
+from data_designer_gym.config import GymHarnessColumnConfig, GymRequestConfig, GymResourceColumnConfig
 from data_designer_gym.plugin import harness_plugin, resource_plugin
 
 
@@ -416,6 +417,36 @@ def test_bearer_tokens_are_scoped_to_step_endpoint(service, resources, config, r
     assert "authorization" not in service.calls[0][2]
     assert service.calls[1][2]["authorization"] == "Bearer main-token"
     assert "authorization" not in service.calls[-1][2]
+
+
+async def run_episode_calls() -> None:
+    seed = GymRequestConfig(
+        endpoint="http://resource:8000", route="/seed_session", response_headers={"X-Session": "token"}
+    )
+    close = GymRequestConfig(endpoint=seed.endpoint, route="/cleanup")
+    async with GymEpisode("http://agent:8001", cleanup=[(close, {})]) as episode:
+        await episode.call(seed, {"id": "episode-1"})
+        for activation in (1, 2):
+            await episode.call(
+                "/v1/responses", {"input": f"Turn {activation}"}, headers={"X-Ng-Agent-Activation": str(activation)}
+            )
+        await episode.call(GymRequestConfig(endpoint=seed.endpoint, route="/verify"), {})
+    assert await episode.close() == []
+    assert episode.cleanup_responses == [{}]
+
+
+def test_gym_episode_reuses_session_across_calls(service) -> None:
+    asyncio.run(run_episode_calls())
+    assert [route for route, _, _ in service.calls] == [
+        "/seed_session",
+        "/v1/responses",
+        "/v1/responses",
+        "/verify",
+        "/cleanup",
+    ]
+    headers = [headers for _, _, headers in service.calls[1:]]
+    assert all(header["cookie"] == "episode=episode-1" and header["x-session"] == "row-token" for header in headers)
+    assert [header.get("x-ng-agent-activation") for header in headers] == ["1", "2", None, None]
 
 
 @pytest.mark.parametrize("route", ["/execute", "/session_transition"])
