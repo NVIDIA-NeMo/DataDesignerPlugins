@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timezone
 from http.cookiejar import parse_ns_headers
@@ -26,9 +27,23 @@ from data_designer_gym.config import GymColumnConfig, GymHarnessColumnConfig, Gy
 from data_designer_gym.conversion import _json_compatible, _json_value, _source_value
 
 logger = logging.getLogger(__name__)
+_artifact_executor: ThreadPoolExecutor
 
 
-def _artifact_row_directory(row_id: str) -> str:
+def _reset_artifact_executor() -> None:
+    """Keep artifact writes off DD's shared executor, including after a fork."""
+    global _artifact_executor
+    _artifact_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gym-artifacts")
+
+
+_reset_artifact_executor()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_artifact_executor)
+
+
+def _artifact_row_directory(row_id: str | None) -> str:
+    if row_id is None:
+        return "no-row-id"
     encoded = quote(row_id, safe="", errors="surrogatepass")
     digest = hashlib.sha256(row_id.encode(errors="surrogatepass")).hexdigest()
     return f"row-{encoded}-{digest[:16]}" if len(encoded) <= 200 else f"sha256-{digest}"
@@ -49,12 +64,12 @@ def _write_artifact(artifact: Path, evidence: dict, request: Any, response: Any)
         raise
 
 
-async def _wait_through_cancellation(task: asyncio.Task) -> bool:
-    """Wait for a task without cancelling it or consuming its result."""
+async def _wait_through_cancellation(future: asyncio.Future) -> bool:
+    """Wait for a future without cancelling it or consuming its result."""
     cancelled = False
-    while not task.done():
+    while not future.done():
         try:
-            await asyncio.wait((task,))
+            await asyncio.wait((future,))
         except asyncio.CancelledError:
             cancelled = True
     return cancelled
@@ -314,17 +329,28 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             if acquired:
                 self._slots.release()
             artifact_dir = self._artifact_dir
-            if self.config.row_addressable_artifacts and evidence["row_id"] is not None:
+            if self.config.row_addressable_artifacts:
                 artifact_dir /= _artifact_row_directory(evidence["row_id"])
             artifact = artifact_dir / f"{attempt_id}.json"
             evidence["artifact"] = str(artifact.relative_to(self.base_dataset_path))
             if evidence["status"] == "completed":
                 evidence.update(failure_stage=None, failure_route=None)
-            write = asyncio.create_task(asyncio.to_thread(_write_artifact, artifact, evidence, request, response))
+            write = asyncio.get_running_loop().run_in_executor(
+                _artifact_executor, _write_artifact, artifact, evidence, request, response
+            )
             write_cancelled = await _wait_through_cancellation(write)
             try:
                 write.result()
             except OSError as exc:
+                if failure_kind := evidence.get("failure_kind"):
+                    logger.warning(
+                        "Original Gym failure for attempt %s: kind=%s stage=%s http_status=%s exception_type=%s",
+                        attempt_id,
+                        failure_kind,
+                        evidence["failure_stage"],
+                        evidence.get("http_status"),
+                        evidence.get("exception_type"),
+                    )
                 evidence.update(
                     status="failed",
                     failure_kind="storage",

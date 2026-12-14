@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial, partialmethod
@@ -225,7 +226,7 @@ def test_resource_response_projection_keeps_full_artifact(service, resources, co
     assert service.response["result"]["transcript"] == ["large payload"]
 
 
-@pytest.mark.parametrize("row_id", ["seed-1", "../other/é", "a" * 300, 42])
+@pytest.mark.parametrize("row_id", ["seed-1", "../other/é", "a" * 300, "no-row-id", 42])
 def test_row_addressable_artifacts_group_attempts(service, resources, config, row, row_id) -> None:
     generator = GymResourceColumnGenerator(config.model_copy(update={"row_addressable_artifacts": True}), resources)
     base = resources.artifact_storage.base_dataset_path
@@ -233,11 +234,25 @@ def test_row_addressable_artifacts_group_attempts(service, resources, config, ro
     first_path, second_path = [Path(cell["artifact"]) for cell in (first, second)]
     assert len(first_path.parts) == 4
     assert first_path.parent == second_path.parent
+    assert first_path.parent.name != "no-row-id"
     assert first_path.name != second_path.name
     assert (base / first_path).resolve().is_relative_to(base.resolve())
     assert json.loads((base / first_path).read_text())["row_id"] == str(row_id)
     assert (base / second_path).is_file()
     assert list((base / first_path.parent).glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("row_id", [{}, {"id": ""}, {"id": True}, {"id": 1.5}])
+def test_row_addressable_artifacts_group_invalid_row_ids(service, resources, config, row, row_id) -> None:
+    config = config.model_copy(update={"row_addressable_artifacts": True, "inline_response": False})
+    row.pop("id")
+    cell = GymResourceColumnGenerator(config, resources).generate(row | row_id)["execution"]
+    assert cell["failure_kind"] == "request"
+    assert cell["row_id"] is None
+    path = Path(cell["artifact_path"])
+    assert path.parent.name == "no-row-id"
+    assert json.loads(path.read_text())["failure_stage"] == "request"
+    assert not service.calls
 
 
 def test_artifact_only_retains_episode_metadata_and_timing(service, resources, config, row) -> None:
@@ -458,7 +473,12 @@ def test_artifact_only_round_trip_with_skipped_row(service, tmp_path, config, ro
     builder = DataDesignerConfigBuilder().with_seed_dataset(DataFrameSeedSource(df=seed))
     builder.add_column(
         GymResourceColumnConfig.model_validate(
-            config.model_dump() | {"inline_response": False, "skip": SkipConfig(when="{{ id == 'skip-me' }}")}
+            config.model_dump()
+            | {
+                "inline_response": False,
+                "row_addressable_artifacts": True,
+                "skip": SkipConfig(when="{{ id == 'skip-me' }}"),
+            }
         )
     )
     dataset = DataDesigner(artifact_path=tmp_path / "artifacts").create(builder, num_records=2).load_dataset()
@@ -467,7 +487,9 @@ def test_artifact_only_round_trip_with_skipped_row(service, tmp_path, config, ro
     live = outputs[row["id"]]
     assert live["status"] == "completed"
     assert "response_json" not in live
-    assert json.loads(Path(live["artifact_path"]).read_text())["response"] == service.response
+    path = Path(live["artifact_path"])
+    assert path.parent.name.startswith(f"row-{row['id']}-")
+    assert json.loads(path.read_text())["response"] == service.response
     assert len(service.calls) == 1
 
 
@@ -739,7 +761,10 @@ def test_cancellation_cleans_up_and_retains_artifact(service, resources, config,
     assert service.calls[-1][0] == "/cleanup"
     artifacts = list(resources.artifact_storage.base_dataset_path.glob("gym/*/*.json"))
     assert len(artifacts) == 1
-    assert json.loads(artifacts[0].read_text())["status"] == "cancelled"
+    evidence = json.loads(artifacts[0].read_text())
+    assert evidence["status"] == "cancelled"
+    assert datetime.fromisoformat(evidence["started_at"]).utcoffset() == timedelta(0)
+    assert evidence["elapsed_s"] >= 0
 
 
 def test_cleanup_failure_is_visible(service, resources, config, row, session) -> None:
@@ -808,11 +833,15 @@ def fail_write(path, *args, **kwargs):
 
 
 @pytest.mark.parametrize(
-    ("method", "status", "response"),
-    [("write_text", 200, {}), ("write_text", 200, "transport"), ("replace", 503, {"error": "server"})],
+    ("method", "status", "response", "original_failure"),
+    [
+        ("write_text", 200, {}, None),
+        ("write_text", 200, "transport", "kind=transport stage=execute http_status=None exception_type=ConnectError"),
+        ("replace", 503, {"error": "server"}, "kind=server stage=execute http_status=503 exception_type=None"),
+    ],
 )
 def test_artifact_write_failure_is_visible(
-    service, resources, config, row, monkeypatch, caplog, method, status, response
+    service, resources, config, row, monkeypatch, caplog, method, status, response, original_failure
 ):
     service.status, service.response = status, response
     config = config.model_copy(update={"inline_response": False})
@@ -827,6 +856,12 @@ def test_artifact_write_failure_is_visible(
     assert output["http_status"] is None
     assert output["exception_type"] == "OSError"
     assert "disk full" in caplog.text
+    original_logs = [message for message in caplog.messages if message.startswith("Original Gym failure")]
+    if original_failure is None:
+        assert not original_logs
+    else:
+        assert original_logs == [f"Original Gym failure for attempt {output['attempt_id']}: {original_failure}"]
+    assert "secret URL should not be recorded" not in caplog.text
     assert not list(resources.artifact_storage.base_dataset_path.rglob("*.tmp"))
 
 
@@ -889,13 +924,25 @@ async def cancel_during_artifact_replace(generator, row, base, monkeypatch, writ
         assert not list(base.rglob("*.tmp"))
 
 
+async def cancel_with_busy_default_executor(generator, row, base, monkeypatch, write_fails):
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    release = Event()
+    blocker = loop.run_in_executor(None, release.wait)
+    try:
+        await cancel_during_artifact_replace(generator, row, base, monkeypatch, write_fails)
+    finally:
+        release.set()
+        await blocker
+
+
 @pytest.mark.parametrize("write_fails", [False, True])
-def test_repeated_cancellation_waits_for_artifact_write(
+def test_repeated_cancellation_waits_for_artifact_write_with_busy_default_executor(
     service, resources, config, row, monkeypatch, caplog, write_fails
 ):
     generator = GymResourceColumnGenerator(config, resources)
     base = resources.artifact_storage.base_dataset_path
-    asyncio.run(cancel_during_artifact_replace(generator, row, base, monkeypatch, write_fails))
+    asyncio.run(cancel_with_busy_default_executor(generator, row, base, monkeypatch, write_fails))
     artifacts = list(base.glob("gym/*/*.json"))
     if write_fails:
         assert not artifacts

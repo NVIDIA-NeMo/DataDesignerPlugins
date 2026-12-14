@@ -176,7 +176,7 @@ builder.add_column(GymResourceColumnConfig(
 
 `response_fields` maps output names to dot-separated JSON object paths. On a resource column it replaces the inline `response_json` with the projection. Missing optional paths become null; `{}` keeps an empty inline object. Omitting the option preserves the existing full resource response. The full response remains in the attempt artifact in every case. Harness columns can also set `response_fields` to add projected `response_json` to their existing evidence column without changing the answer text.
 
-Set `row_addressable_artifacts=True` to group attempts under `gym/<column key>/<row directory>/`. The directory uses an escaped row ID with a hash suffix, or a hash for long IDs. The relative `artifact` value locates the attempt within the DD dataset. Each attempt keeps its own filename.
+Set `row_addressable_artifacts=True` to group attempts under `gym/<column key>/<row directory>/`. The directory uses an escaped row ID with a hash suffix, or a hash for long IDs. Attempts with a missing or invalid row ID go under `gym/<column key>/no-row-id/`. The relative `artifact` value locates the attempt within the DD dataset. Each attempt keeps its own filename.
 
 The cell and artifact include a UTC `started_at` and monotonic `elapsed_s` in seconds. Timing starts after admission and covers setup, the request, and cleanup. Failures before admission have null timings. Transport failures and execution timeouts also record `exception_type`.
 
