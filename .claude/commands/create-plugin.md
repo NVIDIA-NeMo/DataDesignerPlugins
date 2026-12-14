@@ -57,7 +57,7 @@ After scaffolding, read the generated files before editing them. If the slug con
 
 ### Config
 
-Subclass `SingleColumnConfig`. Use Python 3.10+ annotations and a literal column type default:
+Subclass `SingleColumnConfig`. Use Python 3.11+ annotations and a literal column type default:
 
 ```python
 from typing import Literal
@@ -291,7 +291,7 @@ Before opening the PR, verify you have not done any of these:
 - Left `docs/index.md` as generic scaffold text for a user-facing plugin.
 - Used relative imports.
 - Added local plugin-to-plugin dependencies.
-- Used `typing.List`, `typing.Optional`, or `typing.Union` instead of Python 3.10+ annotations.
+- Used `typing.List`, `typing.Optional`, or `typing.Union` instead of Python 3.11+ annotations.
 - Added nested helper functions or private helper closures.
 - Deferred structural config validation to `generate()`.
 - Missed tests for invalid config or null-like source values.

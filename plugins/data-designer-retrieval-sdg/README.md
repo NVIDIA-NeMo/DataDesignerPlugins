@@ -13,7 +13,7 @@ Its implementation lives in `text_qa/`; the new pipeline lives in `multimodal/`.
 ## Installation
 
 From a repository checkout containing both pipelines, install into an active
-Python 3.10 or later environment:
+Python 3.11 or later environment:
 
 ```bash
 uv pip install ./plugins/data-designer-retrieval-sdg

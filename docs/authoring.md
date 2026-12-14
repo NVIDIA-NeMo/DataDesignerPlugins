@@ -249,7 +249,7 @@ package-index-url = "https://acme.github.io/DataDesignerPlugins/simple/"
 package-assets-url = "https://github.com/acme/DataDesignerPlugins/releases/download/ddp-package-assets/"
 package-assets-release-tag = "ddp-package-assets"
 release-ref-template = "{package}/v{version}"
-default-data-designer-requirement = "data-designer>=0.5.7"
+default-data-designer-requirement = "data-designer>=1.2.0"
 author-name = "ACME"
 ```
 

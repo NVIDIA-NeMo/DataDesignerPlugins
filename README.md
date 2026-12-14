@@ -8,6 +8,8 @@ Data Designer.
 
 ## Quick Start
 
+The workspace and plugins require Python 3.11 or newer and Data Designer 1.2.0 or newer.
+
 ```bash
 git clone git@github.com:NVIDIA-NeMo/DataDesignerPlugins.git
 cd DataDesignerPlugins

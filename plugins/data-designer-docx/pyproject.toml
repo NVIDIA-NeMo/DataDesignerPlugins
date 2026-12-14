@@ -5,9 +5,9 @@
 name = "data-designer-docx"
 version = "0.1.0"
 description = "Data Designer processor plugin that renders generated rows as Microsoft Word documents"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "data-designer>=0.9.7",
+    "data-designer>=1.2.0",
     "python-docx>=1.1.0",
 ]
 license = "Apache-2.0"

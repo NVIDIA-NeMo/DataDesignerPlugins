@@ -25,7 +25,7 @@ Make separate passes for correctness, design, and verification. Report only prob
 - Check that each plugin's `data_designer.plugins` entry point resolves, `plugin.py` exposes the intended plugin, and config, implementation, and tests agree on the contract.
 - Check user-visible schema changes for compatibility and for meaningful validation at the boundary.
 - Check that plugins remain self-contained. A plugin may depend on a publicly released PyPI `data-designer-*` package, but should not import another plugin's local source.
-- Check behavior across the supported Python 3.10+ baseline; flag syntax or dependencies that accidentally require a newer version.
+- Check behavior across the supported Python 3.11+ baseline; flag syntax or dependencies that accidentally require a newer version.
 
 ### Design and maintainability
 

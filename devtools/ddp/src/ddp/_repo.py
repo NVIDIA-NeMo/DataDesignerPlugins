@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import sys
+import tomllib
 from pathlib import Path
 
 SPDX_HEADER = """\
@@ -30,7 +30,7 @@ def find_repo_root() -> Path:
 
 
 def load_toml(path: Path) -> dict:
-    """Load a TOML file using ``tomllib`` (3.11+) or ``tomli`` fallback.
+    """Load a TOML file using the standard library.
 
     Args:
         path: Path to the TOML file.
@@ -38,16 +38,5 @@ def load_toml(path: Path) -> dict:
     Returns:
         Parsed TOML data as a dictionary.
     """
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        try:
-            import tomli as tomllib  # type: ignore[no-redef]
-        except ModuleNotFoundError:
-            print(
-                "Error: Python 3.11+ (tomllib) or the 'tomli' package is required.\nInstall with: pip install tomli",
-                file=sys.stderr,
-            )
-            sys.exit(1)
     with open(path, "rb") as f:
         return tomllib.load(f)

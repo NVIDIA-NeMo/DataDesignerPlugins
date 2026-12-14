@@ -5,12 +5,10 @@
 name = "data-designer-retrieval-sdg"
 version = "0.3.0"
 description = "Retriever SDG toolkit with Data Designer extensions, a multi-step QA generation pipeline, CLI, and Automodel-compatible data conversion"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    # ReadWriteLock was introduced in 3.20.4; fixed 4.x requires Python 3.11.
-    "filelock>=3.20,<3.20.4; python_version < '3.11'",
-    "filelock>=4.3.0,<5; python_version >= '3.11'",
-    "data-designer>=0.9.7",
+    "filelock>=4.3.0,<5",
+    "data-designer>=1.2.0",
     "tokenizers>=0.22,<0.24",
     "transformers>=5.17,<6",
     "jinja2>=3.1.6,<4",
@@ -19,10 +17,7 @@ dependencies = [
     "pydantic-settings>=2.14,<3",
     "pyyaml>=6.0",
     "pyarrow>=24.0.0,<25",
-    # Pillow 13 fixes the reported image-parser CVEs but requires Python 3.11.
-    # Python 3.10 remains supported with unresolved Pillow findings.
-    "pillow>=12.3.0; python_version < '3.11'",
-    "pillow>=13.0.0; python_version >= '3.11'",
+    "pillow>=13.0.0",
 ]
 license = "Apache-2.0"
 readme = "README.md"

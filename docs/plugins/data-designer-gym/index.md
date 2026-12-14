@@ -2,7 +2,7 @@
 
 Experimental initial integration: `data-designer-gym` columns call operator-managed Gym services, preserve outputs and attempt evidence, and feed downstream processing. Task export and rollout ingestion remain available. The operator owns service/model installation, startup, readiness, placement, and shutdown.
 
-Once 0.1.0 is published, install into an active Python >=3.10 environment:
+Once 0.1.0 is published, install into an active Python >=3.11 environment:
 
 ```bash
 uv pip install \

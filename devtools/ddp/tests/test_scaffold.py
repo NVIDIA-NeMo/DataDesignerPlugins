@@ -147,7 +147,7 @@ def test_scaffolded_plugins_import_and_validate(
 
 @pytest.mark.parametrize("plugin_type", ["column-generator", "seed-reader", "processor"])
 def test_scaffold_uses_repository_security_floor(plugin_type: str) -> None:
-    """Keep generated plugins on the DataDesigner release containing the CA fix."""
+    """Keep generated plugins on the supported Python and Data Designer versions."""
     repo_root = Path(__file__).resolve().parents[3]
     pyproject = scaffold.generate_pyproject(
         package_name="data-designer-sample-plugin",
@@ -157,7 +157,8 @@ def test_scaffold_uses_repository_security_floor(plugin_type: str) -> None:
         spec=scaffold.scaffold_spec_for_type(plugin_type),
     )
 
-    assert '"data-designer>=0.9.7"' in pyproject
+    assert 'requires-python = ">=3.11"' in pyproject
+    assert '"data-designer>=1.2.0"' in pyproject
 
 
 def test_scaffold_uses_external_catalog_config_in_generated_files(
