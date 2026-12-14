@@ -8,10 +8,16 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from datetime import datetime, timezone
 from http.cookiejar import parse_ns_headers
-from threading import BoundedSemaphore
-from time import time
+from pathlib import Path
+from threading import BoundedSemaphore, Lock
+from time import monotonic, time
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -22,6 +28,74 @@ from data_designer_gym.config import GymColumnConfig, GymHarnessColumnConfig, Gy
 from data_designer_gym.conversion import _json_compatible, _json_value, _source_value
 
 logger = logging.getLogger(__name__)
+_artifact_executor: ThreadPoolExecutor | None
+
+
+def _reset_artifact_executor() -> None:
+    """Discard any inherited pool and lock in a forked child."""
+    global _artifact_executor, _artifact_executor_lock, _active_artifact_writes
+    _artifact_executor = None
+    _artifact_executor_lock = Lock()
+    _active_artifact_writes = 0
+
+
+_reset_artifact_executor()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_artifact_executor)
+
+
+@contextmanager
+def _use_artifact_executor() -> Iterator[ThreadPoolExecutor]:
+    """Share a dedicated pool while artifact writes are pending."""
+    global _artifact_executor, _active_artifact_writes
+    with _artifact_executor_lock:
+        if _artifact_executor is None:
+            _artifact_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gym-artifacts")
+        executor = _artifact_executor
+        _active_artifact_writes += 1
+    try:
+        yield executor
+    finally:
+        with _artifact_executor_lock:
+            _active_artifact_writes -= 1
+            if _active_artifact_writes == 0:
+                _artifact_executor = None
+                # The last caller has already waited for its write.
+                executor.shutdown()
+
+
+def _artifact_row_directory(row_id: str | None) -> str:
+    if row_id is None:
+        return "no-row-id"
+    encoded = quote(row_id, safe="", errors="surrogatepass")
+    digest = hashlib.sha256(row_id.encode(errors="surrogatepass")).hexdigest()
+    return f"row-{encoded}-{digest[:16]}" if len(encoded) <= 200 else f"sha256-{digest}"
+
+
+def _write_artifact(artifact: Path, evidence: dict, request: Any, response: Any) -> None:
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    temporary = artifact.with_suffix(".tmp")
+    try:
+        temporary.write_text(
+            json.dumps({**evidence, "request": request, "response": response}, allow_nan=False),
+            encoding="utf-8",
+        )
+        temporary.replace(artifact)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+async def _wait_through_cancellation(future: asyncio.Future) -> bool:
+    """Wait for a future without cancelling it or consuming its result."""
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.wait((future,))
+        except asyncio.CancelledError:
+            cancelled = True
+    return cancelled
 
 
 class GymCallError(ValueError):
@@ -179,12 +253,16 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             "status": "failed",
             "row_id": None,
             "provenance": {},
+            "started_at": None,
+            "elapsed_s": None,
+            "exception_type": None,
             "failure_stage": "request",
             "failure_route": None,
         }
         request = None
         response = None
         answer = None
+        started = None
         acquired = False
         cookies: dict[str, str] = {}
         headers: dict[str, str] = {}
@@ -213,6 +291,8 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             except asyncio.TimeoutError as exc:
                 raise GymCallError("queue_timeout", "Gym admission deadline exceeded before sending a request") from exc
             acquired = True
+            started = monotonic()
+            evidence["started_at"] = datetime.now(timezone.utc).isoformat()
             async with httpx.AsyncClient(
                 timeout=self.config.timeout, follow_redirects=False, trust_env=False
             ) as client:
@@ -252,35 +332,64 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             evidence.update(failure_kind=exc.kind, failure_reason=str(exc), http_status=exc.http_status)
             if exc.response is not None:
                 response = exc.response
-        except (asyncio.TimeoutError, httpx.TimeoutException):
-            evidence.update(failure_kind="timeout", failure_reason="Gym execution deadline exceeded")
-        except httpx.HTTPError:
-            evidence.update(failure_kind="transport", failure_reason="Gym transport failed; request was not retried")
+        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+            evidence.update(
+                failure_kind="timeout",
+                failure_reason="Gym execution deadline exceeded",
+                exception_type=type(exc).__name__,
+            )
+        except httpx.HTTPError as exc:
+            evidence.update(
+                failure_kind="transport",
+                failure_reason="Gym transport failed; request was not retried",
+                exception_type=type(exc).__name__,
+            )
         except (ValueError, TypeError) as exc:
             evidence.update(failure_kind="request", failure_reason=str(exc))
         finally:
+            if started is not None:
+                evidence["elapsed_s"] = monotonic() - started
             if acquired:
                 self._slots.release()
-            artifact = self._artifact_dir / f"{attempt_id}.json"
+            artifact_dir = self._artifact_dir
+            if self.config.row_addressable_artifacts:
+                artifact_dir /= _artifact_row_directory(evidence["row_id"])
+            artifact = artifact_dir / f"{attempt_id}.json"
             evidence["artifact"] = str(artifact.relative_to(self.base_dataset_path))
             if evidence["status"] == "completed":
                 evidence.update(failure_stage=None, failure_route=None)
-            try:
-                artifact.write_text(
-                    json.dumps({**evidence, "request": request, "response": response}, allow_nan=False),
-                    encoding="utf-8",
+            with _use_artifact_executor() as executor:
+                write = asyncio.get_running_loop().run_in_executor(
+                    executor, _write_artifact, artifact, evidence, request, response
                 )
-            except OSError:
+                write_cancelled = await _wait_through_cancellation(write)
+            try:
+                write.result()
+            except OSError as exc:
+                if failure_kind := evidence.get("failure_kind"):
+                    logger.warning(
+                        "Original Gym failure for attempt %s: kind=%s stage=%s http_status=%s exception_type=%s",
+                        attempt_id,
+                        failure_kind,
+                        evidence["failure_stage"],
+                        evidence.get("http_status"),
+                        evidence.get("exception_type"),
+                    )
                 evidence.update(
                     status="failed",
                     failure_kind="storage",
                     failure_reason="Could not persist Gym evidence",
                     failure_stage="storage",
                     failure_route=None,
+                    http_status=None,
+                    exception_type=type(exc).__name__,
                     artifact=None,
                 )
                 answer = None
-                logger.error("Could not persist Gym evidence for attempt %s", attempt_id)
+                logger.exception("Could not persist Gym evidence for attempt %s", attempt_id)
+            finally:
+                if write_cancelled:
+                    raise asyncio.CancelledError
         # JSON payloads stay lossless and Parquet-safe even with mixed SQL values or empty objects.
         cell = {
             key: evidence.get(key)
@@ -294,6 +403,9 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
                 "failure_stage",
                 "failure_route",
                 "http_status",
+                "started_at",
+                "elapsed_s",
+                "exception_type",
                 "artifact",
             )
         }
@@ -314,7 +426,9 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
                     )
                 }
             )
-        if isinstance(self.config, GymResourceColumnConfig) or self.config.response_fields is not None:
+        if not self.config.inline_response:
+            cell["artifact_path"] = str(artifact.absolute()) if evidence["artifact"] is not None else None
+        elif isinstance(self.config, GymResourceColumnConfig) or self.config.response_fields is not None:
             cell["response_json"] = json.dumps(project_response(response, self.config.response_fields))
         if isinstance(self.config, GymHarnessColumnConfig):
             return {**data, self.config.name: answer, self.config.evidence_column: cell}
@@ -421,12 +535,7 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
     async def _cleanup_shielded(self, client, cleanup_requests, cookies, headers) -> tuple[list[dict], bool]:
         """Finish bounded cleanup before propagating repeated cancellation."""
         cleanup = asyncio.create_task(self._cleanup(client, cleanup_requests, cookies, headers))
-        cancelled = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                cancelled = True
+        cancelled = await _wait_through_cancellation(cleanup)
         return cleanup.result(), cancelled
 
 
