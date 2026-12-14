@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from functools import partial, partialmethod
 from http.cookies import SimpleCookie
 from pathlib import Path
-from threading import Event
+from threading import Event, current_thread
 from types import SimpleNamespace
 
 import httpx
@@ -885,6 +885,21 @@ def test_temporary_cleanup_preserves_artifact_outcome(
     else:
         assert cell["status"] == "completed"
         assert (resources.artifact_storage.base_dataset_path / cell["artifact"]).is_file()
+
+
+def record_artifact_writer(path, target, *, replace, writers):
+    writers.append(current_thread())
+    return replace(path, target)
+
+
+def test_artifact_writer_thread_exits_when_idle(service, resources, config, row, monkeypatch) -> None:
+    writers = []
+    monkeypatch.setattr(Path, "replace", partialmethod(record_artifact_writer, replace=Path.replace, writers=writers))
+    output = GymResourceColumnGenerator(config, resources).generate(row)
+    assert output["execution"]["status"] == "completed"
+    (writer,) = writers
+    assert writer is not current_thread()
+    assert not writer.is_alive()
 
 
 def pause_artifact_replace(path, target, *, loop, writing, release, replace, write_fails):

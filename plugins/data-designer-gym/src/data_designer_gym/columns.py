@@ -8,12 +8,13 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from http.cookiejar import parse_ns_headers
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from time import monotonic, time
 from typing import Any
 from urllib.parse import quote
@@ -27,18 +28,40 @@ from data_designer_gym.config import GymColumnConfig, GymHarnessColumnConfig, Gy
 from data_designer_gym.conversion import _json_compatible, _json_value, _source_value
 
 logger = logging.getLogger(__name__)
-_artifact_executor: ThreadPoolExecutor
+_artifact_executor: ThreadPoolExecutor | None
 
 
 def _reset_artifact_executor() -> None:
-    """Keep artifact writes off DD's shared executor, including after a fork."""
-    global _artifact_executor
-    _artifact_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gym-artifacts")
+    """Discard any inherited pool and lock in a forked child."""
+    global _artifact_executor, _artifact_executor_lock, _active_artifact_writes
+    _artifact_executor = None
+    _artifact_executor_lock = Lock()
+    _active_artifact_writes = 0
 
 
 _reset_artifact_executor()
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_artifact_executor)
+
+
+@contextmanager
+def _use_artifact_executor() -> Iterator[ThreadPoolExecutor]:
+    """Share a dedicated pool while artifact writes are pending."""
+    global _artifact_executor, _active_artifact_writes
+    with _artifact_executor_lock:
+        if _artifact_executor is None:
+            _artifact_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gym-artifacts")
+        executor = _artifact_executor
+        _active_artifact_writes += 1
+    try:
+        yield executor
+    finally:
+        with _artifact_executor_lock:
+            _active_artifact_writes -= 1
+            if _active_artifact_writes == 0:
+                _artifact_executor = None
+                # The last caller has already waited for its write.
+                executor.shutdown()
 
 
 def _artifact_row_directory(row_id: str | None) -> str:
@@ -335,10 +358,11 @@ class GymColumnGenerator(ColumnGeneratorCellByCell[GymColumnConfig]):
             evidence["artifact"] = str(artifact.relative_to(self.base_dataset_path))
             if evidence["status"] == "completed":
                 evidence.update(failure_stage=None, failure_route=None)
-            write = asyncio.get_running_loop().run_in_executor(
-                _artifact_executor, _write_artifact, artifact, evidence, request, response
-            )
-            write_cancelled = await _wait_through_cancellation(write)
+            with _use_artifact_executor() as executor:
+                write = asyncio.get_running_loop().run_in_executor(
+                    executor, _write_artifact, artifact, evidence, request, response
+                )
+                write_cancelled = await _wait_through_cancellation(write)
             try:
                 write.result()
             except OSError as exc:
