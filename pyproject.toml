@@ -29,6 +29,7 @@ constraint-dependencies = [
     "anyio>=4.14.2,<5",
     "click>=8.3.3,<9",
     "cryptography>=50.0.0,<51",
+    "data-designer>=1.2.0; python_version >= '3.11'",
     "idna>=3.18",
     "lxml>=6.1.1,<7",
     "mcp>=1.30.0,<2",

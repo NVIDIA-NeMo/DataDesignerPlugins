@@ -15,17 +15,18 @@ uv pip install \
     data-designer-gym
 ```
 
-For Data Designer 1.0.0, use Python 3.11 or newer. From a source checkout, start in `plugins/data-designer-gym`:
+For Data Designer 1.2.0, use Python 3.11 or newer. From a source checkout, start in `plugins/data-designer-gym`:
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python 'data-designer==1.0.0' .
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python 'data-designer==1.2.0' .
 ```
 
 The package declares Python >=3.10 and DD >=0.9.7. The checked combinations below are narrower than those dependency ranges; other combinations require validation.
 
 | Check | DD runtime | Gym runtime |
 | --- | --- | --- |
+| Plugin suite | DD 1.2.0, Python 3.11.9 | Simulated HTTP responses |
 | Plugin suite | DD 1.0.0, Python 3.11.9 and 3.12.12 | Simulated HTTP responses |
 | Installed wheel and local resource example | DD 1.0.0, Python 3.12.12 | Gym `58b3240e04f1fa2061328a5d9a8ec7581262f8eb`, Python 3.14.10 |
 | Plugin suite | DD 0.9.7, Python 3.10.21 and 3.12.12 | Simulated HTTP responses |
