@@ -107,3 +107,36 @@ def test_build_bundle_id_deterministic() -> None:
 
 def test_build_bundle_id_empty() -> None:
     assert build_bundle_id([]) == ""
+
+
+def test_legacy_chunk_metadata_and_section_fixture() -> None:
+    """Freeze sentence, word and bundle positions across a blank line."""
+    chunks = text_to_sentence_chunks("First part.\n\nSecond part! Third?", 2, "a", "a.txt", 3)
+    assert chunks == [
+        {
+            "text": "First part. Second part!",
+            "start": 0,
+            "end": 4,
+            "sentence_count": 2,
+            "word_count": 4,
+            "chunk_id": 4,
+            "doc_chunk_index": 1,
+            "doc_id": "a",
+            "doc_path": "a.txt",
+        },
+        {
+            "text": "Third?",
+            "start": 4,
+            "end": 5,
+            "sentence_count": 1,
+            "word_count": 1,
+            "chunk_id": 5,
+            "doc_chunk_index": 2,
+            "doc_id": "a",
+            "doc_path": "a.txt",
+        },
+    ]
+    assert chunks_to_sections_structured(chunks, 2) == [
+        "=== Section 1 ===\nSegment 4 [Doc: a] (00:00:00 - 00:00:00): First part. Second part!",
+        "=== Section 2 ===\nSegment 5 [Doc: a] (00:00:00 - 00:00:00): Third?",
+    ]

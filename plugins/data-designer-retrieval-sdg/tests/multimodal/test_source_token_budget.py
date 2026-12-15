@@ -117,7 +117,7 @@ def test_defaults_use_nemotron_and_only_the_1024_token_cap(tmp_path, monkeypatch
     corpus = text_config(tmp_path, "First sentence. " * 700)
     encoder = AutoTokenizer.from_pretrained(corpus.tokenizer)
     loader = Mock(return_value=encoder)
-    monkeypatch.setattr("data_designer_retrieval_sdg.multimodal.text_preparation.AutoTokenizer.from_pretrained", loader)
+    monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.AutoTokenizer.from_pretrained", loader)
     config = SourceDirectoryConfig(path=corpus.path)
     sources, _ = load_directory_sources(config)
     assert config.max_tokens_per_chunk == 1024
@@ -153,7 +153,7 @@ def test_sentence_and_token_caps_apply_independently(tmp_path, sentences, tokens
 def test_slow_tokenizer_is_rejected_with_actionable_error(tmp_path, monkeypatch):
     config = text_config(tmp_path, "Valid sentence.")
     loader = Mock(return_value=SimpleNamespace(is_fast=False))
-    monkeypatch.setattr("data_designer_retrieval_sdg.multimodal.text_preparation.AutoTokenizer.from_pretrained", loader)
+    monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.AutoTokenizer.from_pretrained", loader)
     with pytest.raises(ValueError, match="fast tokenizer is required"):
         load_directory_sources(config)
 
@@ -163,7 +163,7 @@ def test_images_only_do_not_load_default_embedding_tokenizer(tmp_path, monkeypat
     for path in config.source_directory.path.glob("*.*"):
         if path.suffix != ".png":
             path.unlink()
-    monkeypatch.setattr("data_designer_retrieval_sdg.multimodal.text_preparation.AutoTokenizer", UnexpectedInference)
+    monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.AutoTokenizer", UnexpectedInference)
     sources, manifest = load_directory_sources(SourceDirectoryConfig(path=config.source_directory.path))
     assert len(sources) == 1 and sources[0].images
     assert "source_preparation" not in manifest
@@ -282,9 +282,7 @@ def test_budget_too_small_for_special_tokens_fails(tmp_path):
 def test_whole_file_budget_validates_without_changing_formatting(tmp_path, monkeypatch):
     text = "  Heading\r\n\r\nColumn A\tColumn B\n"
     config = text_config(tmp_path, text, text_chunking="none", max_tokens_per_chunk=8)
-    monkeypatch.setattr(
-        "data_designer_retrieval_sdg.multimodal.text_preparation.text_to_sentence_chunks", UnexpectedInference
-    )
+    monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.text_to_sentence_chunks", UnexpectedInference)
     sources, _ = load_directory_sources(config)
     assert [source.text for source in sources] == [text.strip()]
     with pytest.raises(ValueError, match=r"manual.txt uses 8 tokens.*text_chunking: sentences"):
@@ -304,7 +302,7 @@ def test_missing_or_invalid_tokenizer_has_actionable_error(tmp_path, content):
 
 def test_uncapped_preparation_does_not_load_embedding_tokenizer(tmp_path, monkeypatch):
     config = text_config(tmp_path, "Uncapped sentence.")
-    monkeypatch.setattr("data_designer_retrieval_sdg.multimodal.text_preparation.AutoTokenizer", UnexpectedInference)
+    monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.AutoTokenizer", UnexpectedInference)
     sources, _ = load_directory_sources(SourceDirectoryConfig(path=config.path, max_tokens_per_chunk=None))
     assert [source.text for source in sources] == ["Uncapped sentence."]
 
@@ -355,7 +353,7 @@ def test_resume_binds_tokenizer_snapshot_and_budget_even_if_units_unchanged(tmp_
         settings["model_max_length"] = 2048
         path.write_text(json.dumps(settings))
     elif change == "versions":
-        monkeypatch.setattr("data_designer_retrieval_sdg.multimodal.text_preparation.version", changed_version)
+        monkeypatch.setattr("data_designer_retrieval_sdg.common.text_chunking.version", changed_version)
     else:
         settings = {
             "cap": {"max_tokens_per_chunk": 99},
