@@ -662,7 +662,7 @@ dev = [
 
 [[package]]
 name = "data-designer-retrieval-sdg"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "plugins/data-designer-retrieval-sdg" }
 dependencies = [
     { name = "data-designer" },

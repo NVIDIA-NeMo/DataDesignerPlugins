@@ -410,6 +410,9 @@ def _load_run_config(
 ) -> LoadedRunConfig[RunConfigT]:
     """Resolve Pydantic defaults, a user file, and typed CLI values."""
     resolved = model.model_validate({}).model_dump(mode="python")
+    if model is GenerationRunConfig:
+        # Select the legacy five-sentence default only after applying user settings.
+        resolved["seed_source"].pop("sentences_per_chunk", None)
     sources: list[ConfigSource] = []
     override_paths: list[str] = []
 
@@ -431,6 +434,11 @@ def _load_run_config(
             raise ValueError("cli_settings_source requires cli_args")
         cli_values = cli_settings_source(parsed_args=cli_args)()
         override_paths.extend(_leaf_paths(cli_values))
+        if model is GenerationRunConfig:
+            # CliApp merges nested model defaults back in, so make the missing cap explicit.
+            seed = resolved["seed_source"] | cli_values.get("seed_source", {})
+            if seed.get("max_tokens_per_chunk") or seed.get("chunk_strategy") or seed.get("text_chunking"):
+                resolved["seed_source"].setdefault("sentences_per_chunk", None)
         config = CliApp.run(
             model,
             cli_args=cli_args,

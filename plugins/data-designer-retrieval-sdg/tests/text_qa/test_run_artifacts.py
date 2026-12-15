@@ -73,6 +73,8 @@ def test_generation_run_artifacts_capture_completed_outputs_and_redact_secrets(t
     assert provenance == {
         "schema_version": 1,
         "operation": "generation",
+        "source_preparation": config.seed_source.preparation_metadata(None),
+        "chunk_statistics": config.seed_source.statistics.summary(),
         "producer_version": "0.1.0",
         "requested_dataset_name": "retrieval",
         "resolved_dataset_name": "retrieval_resolved",

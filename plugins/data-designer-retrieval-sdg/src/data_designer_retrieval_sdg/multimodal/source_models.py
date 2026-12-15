@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+from data_designer_retrieval_sdg.common.text_chunking import TextChunkSettings
 
 SplitName = Literal["train", "validation", "evaluation"]
 TEXT_EXTENSIONS = (".txt", ".md", ".markdown")
@@ -42,7 +44,7 @@ class RetrievalSource(StrictModel):
         return self
 
 
-class SourceDirectoryConfig(StrictModel):
+class SourceDirectoryConfig(TextChunkSettings, StrictModel):
     """Discover local text and image files as canonical retrieval units."""
 
     path: Path
@@ -50,32 +52,10 @@ class SourceDirectoryConfig(StrictModel):
     file_pattern: str = Field(default="*", min_length=1)
     file_extensions: list[str] = Field(default_factory=lambda: [*TEXT_EXTENSIONS, *IMAGE_EXTENSIONS], min_length=1)
     num_files: int | None = Field(default=None, ge=1)
-    text_chunking: Literal["sentences", "none"] = "sentences"
-    sentences_per_chunk: int | None = Field(default=None, ge=1)
     max_tokens_per_chunk: int | None = Field(default=1024, ge=1)
-    tokenizer: str = Field(default="nvidia/Nemotron-3.5-Embed-1B-BF16", min_length=1)
-    reserved_tokens: int = Field(default=0, ge=0)
-    split_oversized_sentences: bool = False
+    # StrictModel trims string fields. Formatting prefixes include significant trailing spaces.
+    passage_prefix: Annotated[str, StringConstraints(strip_whitespace=False)] | None = ""
     language: str = Field(default="source", min_length=1)
-
-    @model_validator(mode="after")
-    def validate_token_budget(self) -> SourceDirectoryConfig:
-        """Require usable token limits and compatible preparation settings.
-
-        Returns:
-            Validated directory configuration.
-
-        Raises:
-            ValueError: Token-budget settings are incomplete or incompatible.
-        """
-        if self.max_tokens_per_chunk is None:
-            if self.reserved_tokens or self.split_oversized_sentences:
-                raise ValueError("reserved_tokens and split_oversized_sentences require max_tokens_per_chunk")
-        elif self.reserved_tokens >= self.max_tokens_per_chunk:
-            raise ValueError("reserved_tokens must be less than max_tokens_per_chunk")
-        if self.split_oversized_sentences and self.text_chunking != "sentences":
-            raise ValueError("split_oversized_sentences requires text_chunking: sentences")
-        return self
 
     @field_validator("file_pattern")
     @classmethod

@@ -60,6 +60,28 @@ def _write_run_artifacts(
     )
 
 
+def bind_chunking_identity(config: GenerationRunConfig, dataset_name: str) -> None:
+    """Bind tokenization before generation so interrupted runs can resume safely.
+
+    Args:
+        config: Fully resolved generation settings.
+        dataset_name: Validated name requested from Data Designer.
+
+    Raises:
+        ValueError: An existing dataset cannot be resumed with this preparation.
+    """
+    source = config.seed_source
+    identity = source.preparation_metadata(source.budget)
+    dataset = config.artifact_path / dataset_name
+    path = config.artifact_path / GENERATION_METADATA_DIR / dataset_name / "chunking.json"
+    if dataset.is_dir() and any(dataset.iterdir()):
+        # A fresh run gets a new name from Data Designer. Leave the old identity intact.
+        if config.resume != "never" and (not path.exists() or json.loads(path.read_text()) != identity):
+            raise ValueError("Cannot resume with changed or unknown chunking settings or tokenizer. Use a new dataset.")
+    elif source.budget or source.strategy != "sentences":
+        _write_atomic(path, json.dumps(identity, sort_keys=True))
+
+
 def write_generation_run_artifacts(
     config: GenerationRunConfig,
     *,
@@ -79,9 +101,14 @@ def write_generation_run_artifacts(
         update={"dataset_name": resolved_dataset_name, "num_records": requested_num_records}
     )
     metadata_dir = config.artifact_path / GENERATION_METADATA_DIR / resolved_dataset_name
+    source = config.seed_source
+    identity = source.preparation_metadata(source.budget)
+    _write_atomic(metadata_dir / "chunking.json", json.dumps(identity, sort_keys=True))
     provenance = {
         "schema_version": 1,
         "operation": "generation",
+        "source_preparation": identity,
+        "chunk_statistics": source.statistics.summary(),
         "producer_version": producer_version,
         "requested_dataset_name": requested_dataset_name,
         "resolved_dataset_name": resolved_dataset_name,

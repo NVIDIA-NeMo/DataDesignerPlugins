@@ -179,15 +179,26 @@ For Python configuration, import `SourceDirectoryConfig` from
 | `file_pattern` | `"*"` | Case-sensitive basename glob, independent of recursion. |
 | `file_extensions` | `.txt`, `.md`, `.markdown`, `.png`, `.jpg`, `.jpeg`, `.webp` | Nonempty subset of supported extensions; extension matching ignores case. |
 | `num_files` | `null` | Positive file limit, applied after filtering and sorting. |
-| `text_chunking` | `sentences` | `sentences` uses the shared Text QA splitter; `none` keeps each text file as one unit. |
-| `sentences_per_chunk` | `null` | Optional positive sentence-count cap per text unit in `sentences` mode. Ignored in `none` mode. |
+| `chunk_strategy` | `sentences` | Choose `hierarchical`, `sentences` or `none`. The legacy `text_chunking` alias accepts the last two. |
+| `passage_prefix` | `""` | Count this prefix without writing it into evidence. Set `null` to inherit the checkpoint document prompt. |
+| `sentences_per_chunk` | `null` | Optional positive sentence-count cap per text unit in both packing modes. Ignored in `none` mode. |
 | `max_tokens_per_chunk` | `1024` | Positive token cap per text unit, including special and reserved tokens. Set `null` to disable. |
 | `tokenizer` | `nvidia/Nemotron-3.5-Embed-1B-BF16` | Hugging Face model ID or saved local tokenizer directory, loaded with `AutoTokenizer.from_pretrained`. Must provide a fast tokenizer. Unused when the token cap is disabled. |
 | `reserved_tokens` | `0` | Nonnegative allowance for downstream prefixes or other tokens absent from the tokenizer's count. Requires a cap and must be smaller than it. |
-| `split_oversized_sentences` | `false` | Explicitly allow splitting a sentence that alone exceeds the token cap. Requires a cap and `text_chunking: sentences`. |
+| `split_oversized_sentences` | `false` | Explicitly allow splitting a sentence that alone exceeds the token cap. Requires a token cap and a packing strategy. |
 | `language` | `source` | Language label for prepared units; does not select a sentence tokenizer. |
 
 ### Text Preparation
+
+For paragraph-aware packing, set `chunk_strategy: hierarchical` with a positive
+`max_tokens_per_chunk`. Blank lines separate paragraphs. Packing retains single
+line breaks and joins paragraphs with a blank line. When a whole paragraph
+would overflow a chunk that is at least half full, it starts the next chunk.
+Smaller chunks can take complete leading sentences. Oversized paragraphs
+split into sentences. Set `split_oversized_sentences: true` to allow splitting
+a long sentence into verified source substrings. Character offsets and fragment
+flags appear in `inputs/source_manifest.json` alongside length statistics.
+Use a new run directory when changing strategies, prompts or tokenizer assets.
 
 Sentence mode uses NLTK's default English sentence tokenizer on each nonempty
 paragraph, then joins consecutive sentences with spaces and no overlap. Chunks
@@ -197,9 +208,9 @@ can cross paragraph boundaries. These retrieval units are independent of
 Sentence chunking can remove Markdown heading boundaries. For section-aware
 planning, use `sources_file` with units prepared at section or page boundaries.
 Whole-file mode preserves internal formatting and strips surrounding whitespace.
-Both modes accept UTF-8 with or without a byte-order mark.
+All modes accept UTF-8 with or without a byte-order mark.
 
-Sentence mode downloads missing NLTK `punkt` and `punkt_tab` resources on first use.
+Both packing modes download missing NLTK `punkt` and `punkt_tab` resources on first use.
 To prepare an offline environment, download them beforehand:
 
 ```bash
@@ -219,8 +230,10 @@ disable the token cap. With both limits set to `null`, sentence mode joins all
 sentences in each file into one unit.
 
 Counts use the assembled text with padding and truncation disabled, including
-configured special tokens plus `reserved_tokens`. Set `reserved_tokens` for
-downstream prefixes or other tokens that the tokenizer does not already count.
+the effective passage prefix, special tokens and `reserved_tokens`. Reserve
+only additional overhead. With `passage_prefix: null`, the tokenizer directory
+or Hub repository supplies `prompts.document` in `config_sentence_transformers.json`.
+Missing prompts use the native retrieval processor default `passage: ` with one space.
 
 The default tokenizer is
 [`nvidia/Nemotron-3.5-Embed-1B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16).

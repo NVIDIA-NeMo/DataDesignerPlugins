@@ -17,7 +17,7 @@ from data_designer.engine.storage.artifact_storage import ResumeMode
 from data_designer.interface import DataDesigner
 
 from data_designer_retrieval_sdg.text_qa.pipeline import build_model_providers, build_qa_generation_pipeline
-from data_designer_retrieval_sdg.text_qa.run_artifacts import write_generation_run_artifacts
+from data_designer_retrieval_sdg.text_qa.run_artifacts import bind_chunking_identity, write_generation_run_artifacts
 from data_designer_retrieval_sdg.text_qa.run_config import ConfigSource, GenerationRunConfig
 from data_designer_retrieval_sdg.text_qa.seed_reader import DocumentChunkerSeedReader
 from data_designer_retrieval_sdg.text_qa.seed_source import DocumentChunkerSeedSource
@@ -133,6 +133,10 @@ def run_generation(
         raise SeedReaderError("The seed source produced no records")
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
+    # A caller may reuse the same config after replacing a local tokenizer.
+    source = DocumentChunkerSeedSource.model_validate(config.seed_source.model_dump())
+    config = config.model_copy(update={"seed_source": source})
+    bind_chunking_identity(config, dataset_name)
     producer_version = _producer_version()
     data_designer = DataDesigner(artifact_path=config.artifact_path, model_providers=config.model_providers)
     data_designer.set_run_config(dd.RunConfig(disable_early_shutdown=True, buffer_size=config.buffer_size))
