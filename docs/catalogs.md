@@ -63,11 +63,11 @@ after installation.
       },
       "compatibility": {
         "python": {
-          "specifier": ">=3.11"
+          "specifier": ">=3.10"
         },
         "data_designer": {
-          "requirement": "data-designer>=1.2.0",
-          "specifier": ">=1.2.0",
+          "requirement": "data-designer>=0.9.7",
+          "specifier": ">=0.9.7",
           "marker": null
         }
       },
