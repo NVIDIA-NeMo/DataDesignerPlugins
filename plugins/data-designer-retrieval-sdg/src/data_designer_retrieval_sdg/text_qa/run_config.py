@@ -17,7 +17,7 @@ from typing import Annotated, Any, Generic, Literal, Mapping, TypeVar
 import data_designer.config as dd
 import yaml
 from data_designer.config.base import ConfigBase
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import CliSettingsSource, CliSuppress
 
 from data_designer_retrieval_sdg.text_qa.seed_source import DocumentChunkerSeedSource
@@ -326,10 +326,12 @@ def _load_user_mapping(path: Path) -> tuple[dict[str, Any], ConfigSource]:
 
 
 def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
-    """Recursively merge mappings while replacing scalar and list values."""
+    """Merge nested settings into mappings or models and replace scalar and list values."""
     merged = copy.deepcopy(base)
     for key, value in override.items():
         existing = merged.get(key)
+        if isinstance(existing, BaseModel) and isinstance(value, Mapping):
+            existing = existing.model_dump(mode="python")
         if isinstance(existing, dict) and isinstance(value, Mapping):
             merged[key] = _deep_merge(existing, value)
         else:
