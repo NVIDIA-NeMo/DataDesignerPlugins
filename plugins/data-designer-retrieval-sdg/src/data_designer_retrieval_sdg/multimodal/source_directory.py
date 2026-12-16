@@ -14,12 +14,12 @@ from urllib.parse import quote
 
 from PIL import Image
 
+from data_designer_retrieval_sdg.common.text_chunking import ChunkStatistics, load_text_token_budget, pack_document
 from data_designer_retrieval_sdg.multimodal.source_models import (
     TEXT_EXTENSIONS,
     RetrievalSource,
     SourceDirectoryConfig,
 )
-from data_designer_retrieval_sdg.multimodal.text_preparation import load_text_token_budget, prepare_text_chunks
 
 
 def discover_source_files(config: SourceDirectoryConfig) -> list[Path]:
@@ -121,7 +121,10 @@ def load_directory_sources(config: SourceDirectoryConfig) -> tuple[list[Retrieva
     """
     root = config.path.resolve()
     paths = discover_source_files(config)
-    budget = load_text_token_budget(config) if any(path.suffix.lower() in TEXT_EXTENSIONS for path in paths) else None
+    has_text = any(path.suffix.lower() in TEXT_EXTENSIONS for path in paths)
+    budget = load_text_token_budget(config) if has_text else None
+    stats = ChunkStatistics()
+    spans = {}
     sources, files = [], []
     for path in paths:
         relative = path.relative_to(root).as_posix()
@@ -134,12 +137,17 @@ def load_directory_sources(config: SourceDirectoryConfig) -> tuple[list[Retrieva
                 raise ValueError(f"Source text must be UTF-8: {path}") from exc
             if not text.strip():
                 raise ValueError(f"Source text contains no nonwhitespace content: {path}")
-            chunks = prepare_text_chunks(text, config, budget, path)
+            chunks = pack_document(text, config, budget, path, stats)
+            if config.strategy == "hierarchical" or config.split_oversized_sentences:
+                spans[document_id] = [
+                    {"char_start": chunk.start, "char_end": chunk.end, "sentence_fragment": chunk.fragment}
+                    for chunk in chunks
+                ]
             records = [
                 RetrievalSource(
                     document_id=document_id,
                     unit_id=f"{document_id}#chunk-{index:06d}",
-                    text=chunk,
+                    text=chunk.text,
                     language=config.language,
                     source_uri=document_id,
                 )
@@ -166,6 +174,9 @@ def load_directory_sources(config: SourceDirectoryConfig) -> tuple[list[Retrieva
             }
         )
     manifest = {"schema_version": 1, "files": files}
-    if budget is not None:
-        manifest["source_preparation"] = budget.metadata()
+    if has_text:
+        manifest["source_preparation"] = config.preparation_metadata(budget)
+        manifest["chunk_statistics"] = stats.summary()
+    if spans:
+        manifest["source_spans"] = spans
     return sources, manifest

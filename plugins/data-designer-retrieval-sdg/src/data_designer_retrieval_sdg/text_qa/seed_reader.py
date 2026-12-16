@@ -22,13 +22,13 @@ from data_designer.engine.resources.seed_reader import (
     SeedReaderFileSystemContext,
 )
 
+from data_designer_retrieval_sdg.common.text_chunking import document_records
 from data_designer_retrieval_sdg.text_qa.chunking import (
     build_bundle_id,
     build_bundles,
     build_source_id,
     chunks_to_sections_structured,
     load_multi_doc_manifest,
-    text_to_sentence_chunks,
 )
 from data_designer_retrieval_sdg.text_qa.seed_source import DocumentChunkerSeedSource
 
@@ -180,7 +180,13 @@ class DocumentChunkerSeedReader(FileSystemSeedReader[DocumentChunkerSeedSource])
         if content is None:
             return None
 
-        chunks = text_to_sentence_chunks(content, sentences_per_chunk=self.source.sentences_per_chunk)
+        chunks = document_records(
+            content,
+            self.source,
+            self.source.budget,
+            context.root_path / relative_path,
+            statistics=self.source.statistics,
+        )
         if not chunks:
             return None
 
@@ -216,11 +222,13 @@ class DocumentChunkerSeedReader(FileSystemSeedReader[DocumentChunkerSeedSource])
                 continue
             bundle_members.append(relative_path)
             bundle_texts.append(content)
-            doc_chunks = text_to_sentence_chunks(
+            doc_chunks = document_records(
                 content,
-                sentences_per_chunk=self.source.sentences_per_chunk,
+                self.source,
+                self.source.budget,
+                context.root_path / relative_path,
+                statistics=self.source.statistics,
                 doc_id=relative_path,
-                doc_path=str(context.root_path / relative_path),
                 chunk_id_offset=chunk_id_offset,
             )
             bundle_chunks.extend(doc_chunks)

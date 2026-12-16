@@ -580,3 +580,23 @@ def test_commands_require_explicit_input_for_execution(
 
     assert exc_info.value.code == 2
     assert "provide" in capsys.readouterr().err
+
+
+def test_token_cli_does_not_inherit_five_sentence_limit(monkeypatch, tmp_path, capsys):
+    argv = generate_argv(
+        tmp_path,
+        extra_args=[
+            "--chunk-strategy",
+            "hierarchical",
+            "--max-tokens-per-chunk",
+            "512",
+            "--split-oversized-sentences",
+            "--print-resolved-config",
+        ],
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+    settings = yaml.safe_load(capsys.readouterr().out)["seed_source"]
+    assert settings["max_tokens_per_chunk"] == 512
+    assert settings["sentences_per_chunk"] is None
+    assert settings["split_oversized_sentences"]

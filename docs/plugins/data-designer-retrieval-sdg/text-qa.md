@@ -206,7 +206,7 @@ These options cover common adjustments:
 
 | Goal | Configuration |
 | --- | --- |
-| Change chunking | Set `seed_source.sentences_per_chunk` and `seed_source.num_sections`. |
+| Change chunking | Set `seed_source.chunk_strategy` and its token or sentence limits. Set `seed_source.num_sections` independently. |
 | Bundle documents | Set `seed_source.multi_doc`, `bundle_size`, and `bundle_strategy`. |
 | Change pair counts | Set `pipeline.num_pairs`, `pipeline.query_counts`, and `pipeline.reasoning_counts`; each distribution must retain its required keys and sum to `num_pairs`. |
 | Change deduplication | Set `pipeline.similarity_threshold`. |
@@ -215,3 +215,26 @@ These options cover common adjustments:
 Explicit CLI options override file values, including typed nested options such
 as `--pipeline.similarity-threshold 0.92`. Keep a small representative run for
 review before scaling the corpus.
+
+## Budget passages by token count
+
+Text QA keeps five sentences per chunk by default. To use the same hierarchical
+packing as [directory preparation](multimodal-reference.md#text-preparation),
+set the following fields under `seed_source` or use their CLI equivalents.
+
+```bash
+data-designer-retrieval-sdg generate --input-dir ./documents \
+  --chunk-strategy hierarchical --max-tokens-per-chunk 512 \
+  --tokenizer nvidia/Nemotron-3-Embed-1B-BF16 --passage-prefix "passage: " \
+  --split-oversized-sentences --print-resolved-config
+```
+
+Remove `--print-resolved-config` to generate. Token counting includes special
+tokens and the prefix once. Use `reserved_tokens` for extra overhead only.
+Set `sentences_per_chunk` to add a sentence cap. Use `chunk_strategy: none`
+to keep one unit per file and reject files over the configured token cap.
+Each document in a bundle starts a new chunk. Character offsets refer to the
+decoded document, and `sentence_fragment` marks pieces of oversized sentences.
+Generation provenance includes the effective policy, tokenizer fingerprint,
+library versions and preparation statistics. Use a fresh dataset name when
+changing the policy or tokenizer.

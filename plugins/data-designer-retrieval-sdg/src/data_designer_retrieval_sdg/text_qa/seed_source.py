@@ -5,14 +5,22 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Literal
 
 from data_designer.config.base import ConfigBase
 from data_designer.config.seed_source import FileSystemSeedSource
-from pydantic import Field
+from pydantic import Field, model_validator
+
+from data_designer_retrieval_sdg.common.text_chunking import (
+    ChunkStatistics,
+    TextChunkSettings,
+    TextTokenBudget,
+    load_text_token_budget,
+)
 
 
-class DocumentChunkerSeedSource(FileSystemSeedSource, ConfigBase):
+class DocumentChunkerSeedSource(TextChunkSettings, FileSystemSeedSource, ConfigBase):
     """Load text files, sentence-chunk them, and build structured sections.
 
     Subclasses :class:`FileSystemSeedSource` (so the framework owns
@@ -55,7 +63,30 @@ class DocumentChunkerSeedSource(FileSystemSeedSource, ConfigBase):
         ),
     )
     min_text_length: int = Field(default=0, ge=0)
-    sentences_per_chunk: int = Field(default=5, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_sentence_limit(cls, values):
+        """Keep five-sentence grouping only when no new policy was requested."""
+        if (
+            isinstance(values, dict)
+            and not values.get("max_tokens_per_chunk")
+            and not values.get("chunk_strategy")
+            and not values.get("text_chunking")
+        ):
+            return {"sentences_per_chunk": 5, **values}
+        return values
+
+    @cached_property
+    def budget(self) -> TextTokenBudget | None:
+        """Load one deterministic tokenizer per attached seed source."""
+        return load_text_token_budget(self)
+
+    @cached_property
+    def statistics(self) -> ChunkStatistics:
+        """Collect lengths and boundary counts as the reader hydrates documents."""
+        return ChunkStatistics()
+
     num_sections: int = Field(default=1, ge=1)
     num_files: int | None = Field(default=None, ge=1)
 
