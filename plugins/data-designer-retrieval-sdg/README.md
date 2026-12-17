@@ -12,29 +12,47 @@ Its implementation lives in `text_qa/`; the new pipeline lives in `multimodal/`.
 
 ## Installation
 
-From a repository checkout containing both pipelines, install into an active
-Python 3.11 or later environment:
+### Data Designer 1.2 and later
+
+Use Python 3.11 or later. From the repository root, install the plugin in a
+fresh environment and verify both pipelines without model credentials.
 
 ```bash
+uv venv --python 3.12 .venv-retrieval
+source .venv-retrieval/bin/activate
 uv pip install ./plugins/data-designer-retrieval-sdg
+data-designer-retrieval-sdg convert --seed 7 --print-resolved-config
+python -m data_designer_retrieval_sdg.multimodal --help
 ```
 
-For `retrieval-structured` with Data Designer 1.2.0, use the source installation
-above. The published 0.3.0 wheel requires Pydantic below 2.14, which conflicts
-with Data Designer 1.2.0. The package index can therefore select 0.2.1, which
-lacks `retrieval-structured`.
+The conversion command should print `seed: 7`. For semantic combinations of
+section summaries, install `'./plugins/data-designer-retrieval-sdg[multimodal]'`.
 
-To install released Text QA functionality from the NVIDIA-NeMo plugin index, run
+The published 0.3.0 wheel requires Pydantic below 2.14. With Data Designer
+1.2.0, an unpinned index install can fall back to 0.2.1, which lacks
+`retrieval-structured` and the multimodal API. Use the source install above
+until a compatible wheel is available.
+
+### Existing Data Designer 0.9.7 environments
+
+Keep the original environment and checkout for interrupted runs. Multimodal
+resume verifies code and dependency versions. After upgrading, use a new
+output directory. See [Resume an Interrupted Run](docs/multimodal.md#resume-an-interrupted-run).
+
+To install the previous release in a separate environment, pin both packages.
 
 ```bash
 uv pip install \
   --default-index https://pypi.org/simple/ \
   --index https://nvidia-nemo.github.io/DataDesignerPlugins/simple/ \
-  data-designer-retrieval-sdg
+  'data-designer==0.9.7' 'data-designer-retrieval-sdg==0.3.0'
 ```
 
-For development in this repository, run `make sync` and prefix commands with
-`uv run`.
+### Development
+
+Run `make sync` from the repository root and prefix commands with `uv run`.
+Use `make test-retrieval-wheel` to build a wheel and check its installed
+entry points and conversion CLI in an isolated Data Designer 1.2.0 environment.
 
 ## Choose a Pipeline
 

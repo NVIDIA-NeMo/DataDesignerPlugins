@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-.PHONY: sync lint format test test-devtools test-plugins validate docs docs-server plugin-docs catalog package-index check-plugin-docs check-catalog check-package-index qa-package-index codeowners check-codeowners check-license-headers update-license-headers check all bump release build-plugin validate-release test-plugin check-release-state
+.PHONY: sync lint format test test-devtools test-plugins test-retrieval-wheel validate docs docs-server plugin-docs catalog package-index check-plugin-docs check-catalog check-package-index qa-package-index codeowners check-codeowners check-license-headers update-license-headers check all bump release build-plugin validate-release test-plugin check-release-state
 
 # ── Setup ────────────────────────────────────────────────────────────────
 
@@ -27,7 +27,18 @@ format:
 # Auto-discover plugins and test each in an isolated venv.
 # Catches dependency leaks that workspace-level testing misses.
 
-test: test-devtools test-plugins
+test: test-devtools test-plugins test-retrieval-wheel
+
+# Exercise the installed CLI with the Pydantic combination that broke CliApp.run.
+test-retrieval-wheel:
+	@set -eu; \
+	plugin=plugins/data-designer-retrieval-sdg; \
+	dist=$$(mktemp -d); \
+	trap 'rm -rf "$$dist"' EXIT; \
+	uv build --wheel "$$plugin" --out-dir "$$dist"; \
+	uv run --no-project --isolated --with "$$dist"/*.whl --with pytest \
+		--with data-designer==1.2.0 --with pydantic==2.14.4 --with pydantic-settings==2.15.0 \
+		python -m pytest -q "$$plugin/tests/test_installation.py"
 
 test-devtools:
 	uv run pytest devtools/ddp/tests/ -v
