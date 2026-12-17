@@ -16,14 +16,18 @@ import json
 import logging
 import math
 import posixpath
-import re
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
-import nltk
 import yaml
-from nltk.tokenize import sent_tokenize
+
+from data_designer_retrieval_sdg.common.text_chunking import (
+    ensure_nltk_punkt as ensure_nltk_punkt,
+)
+from data_designer_retrieval_sdg.common.text_chunking import (
+    text_to_sentence_chunks as text_to_sentence_chunks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -308,76 +312,3 @@ def chunks_to_sections_structured(
     if strategy == "interleaved":
         return chunks_to_sections_interleaved(chunks, num_sections)
     return chunks_to_sections_sequential(chunks, num_sections)
-
-
-def ensure_nltk_punkt() -> None:
-    """Download NLTK punkt tokeniser data if not already present."""
-    for resource in ("tokenizers/punkt", "tokenizers/punkt_tab"):
-        try:
-            nltk.data.find(resource)
-        except LookupError:
-            nltk.download(resource.split("/")[-1], quiet=True)
-
-
-def text_to_sentence_chunks(
-    text: str,
-    sentences_per_chunk: int = 5,
-    doc_id: str | None = None,
-    doc_path: str | None = None,
-    chunk_id_offset: int = 0,
-) -> list[dict]:
-    """Chunk ``text`` into groups of sentences with metadata.
-
-    Args:
-        text: Input text to chunk.
-        sentences_per_chunk: Sentences per chunk.
-        doc_id: Optional document identifier for multi-doc bundles.
-        doc_path: Optional document path for multi-doc bundles.
-        chunk_id_offset: Offset for global chunk IDs when aggregating.
-
-    Returns:
-        List of chunk dicts with keys ``text``, ``start``, ``end``,
-        ``sentence_count``, ``word_count``, ``chunk_id``,
-        ``doc_chunk_index``, and optionally ``doc_id`` / ``doc_path``.
-    """
-    ensure_nltk_punkt()
-
-    paragraphs = re.split(r"\n\s*\n+", text)
-    paragraphs = [p.strip() for p in paragraphs if p.strip()]
-
-    sentences: list[str] = []
-    for paragraph in paragraphs:
-        sentences.extend(sent_tokenize(paragraph))
-
-    chunks: list[dict] = []
-    word_position = 0
-    doc_chunk_index = 0
-
-    for i in range(0, len(sentences), sentences_per_chunk):
-        chunk_sentences = sentences[i : i + sentences_per_chunk]
-        chunk_text = " ".join(chunk_sentences).strip()
-
-        chunk_words = chunk_text.split()
-        start_word_pos = word_position
-        end_word_pos = word_position + len(chunk_words)
-        word_position = end_word_pos
-        doc_chunk_index += 1
-
-        chunk_data: dict = {
-            "text": chunk_text,
-            "start": start_word_pos,
-            "end": end_word_pos,
-            "sentence_count": len(chunk_sentences),
-            "word_count": len(chunk_words),
-            "chunk_id": chunk_id_offset + len(chunks) + 1,
-            "doc_chunk_index": doc_chunk_index,
-        }
-
-        if doc_id is not None:
-            chunk_data["doc_id"] = doc_id
-        if doc_path is not None:
-            chunk_data["doc_path"] = doc_path
-
-        chunks.append(chunk_data)
-
-    return chunks

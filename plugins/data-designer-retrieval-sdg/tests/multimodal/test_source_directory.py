@@ -173,7 +173,7 @@ def test_no_chunking_preserves_internal_formatting_and_does_not_tokenize(tmp_pat
     text = "  Heading\r\n\r\nColumn A\tColumn B\r\n" + "Long prepared evidence. " * 400 + "\n"
     (tmp_path / "prepared.md").write_bytes(text.encode("utf-8"))
     monkeypatch.setattr(
-        "data_designer_retrieval_sdg.multimodal.text_preparation.text_to_sentence_chunks",
+        "data_designer_retrieval_sdg.common.text_chunking.text_to_sentence_chunks",
         unexpected_sentence_chunking,
     )
     sources, manifest = load_directory_sources(
