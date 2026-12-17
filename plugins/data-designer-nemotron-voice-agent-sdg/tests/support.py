@@ -12,8 +12,7 @@ from collections.abc import Callable
 import data_designer.config as dd
 import pandas as pd
 from data_designer.interface import DataDesigner
-
-from data_designer_nemotron_voice_agent_sdg.testing import StubEndpoint
+from stub_endpoint import StubEndpoint
 
 
 def run(

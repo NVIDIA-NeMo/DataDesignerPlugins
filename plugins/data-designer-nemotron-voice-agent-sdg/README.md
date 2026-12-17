@@ -128,7 +128,7 @@ uv run docs/recipes/staged_scenarios.py --model-alias openai-text --num-records 
 ## Tests
 
 No network or model: the tests run Data Designer against an in-process
-OpenAI-compatible stub (`data_designer_nemotron_voice_agent_sdg.testing.StubEndpoint`), including
+OpenAI-compatible stub (`tests/stub_endpoint.py`), including
 every recipe end to end with `DataDesigner.create`.
 
 ```bash

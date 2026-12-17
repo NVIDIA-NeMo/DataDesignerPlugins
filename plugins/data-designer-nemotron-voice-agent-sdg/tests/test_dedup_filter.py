@@ -19,11 +19,11 @@ from data_designer.interface import DataDesigner
 from data_designer.plugins.plugin import PluginType
 from data_designer.plugins.registry import PluginRegistry
 from pydantic import ValidationError
+from stub_endpoint import StubEndpoint
 
 from data_designer_nemotron_voice_agent_sdg.config import DedupFilterProcessorConfig
 from data_designer_nemotron_voice_agent_sdg.dedup import DedupFilter, load_heldout
 from data_designer_nemotron_voice_agent_sdg.plugin import dedup_filter_plugin
-from data_designer_nemotron_voice_agent_sdg.testing import StubEndpoint
 
 HELDOUT = [
     {"id": "h1", "question": "How do I reset my password?"},

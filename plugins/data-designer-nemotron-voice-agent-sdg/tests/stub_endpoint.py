@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""An offline OpenAI-compatible chat endpoint for tests: scripted answers, recorded requests.
+"""Test helper: an offline OpenAI-compatible chat endpoint (scripted answers, recorded requests).
 
 The responder returns the reply text, or ``{"content", "tool_calls"}`` for a turn
 with tool calls. It gets the messages (content as text), or with ``full_request=True``

@@ -17,8 +17,7 @@ from pathlib import Path
 
 import data_designer.config as dd
 from data_designer.interface import DataDesigner
-
-from data_designer_nemotron_voice_agent_sdg.testing import StubEndpoint
+from stub_endpoint import StubEndpoint
 
 RECIPES = Path(__file__).resolve().parents[1] / "docs/recipes"
 

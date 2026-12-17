@@ -250,13 +250,9 @@ reaches the model as it would from any OpenAI client. A list of content parts
 
 ## Testing without a model
 
-`data_designer_nemotron_voice_agent_sdg.testing.StubEndpoint(responder, embedder=None)` is an
-in-process OpenAI-compatible endpoint. `responder(messages) -> str` answers chat
-requests (with `full_request=True` it gets the whole request body: model, messages,
-tools, parameters), and the optional `embedder(texts) -> vectors` answers
-`/embeddings`.
-The stub records the requests (`requests` with content as text, `raw_requests` as
-sent, `embedding_requests`), leaving out Data Designer's start-up health check. The package's tests use it through
+The tests run Data Designer against an in-process OpenAI-compatible stub
+(`tests/stub_endpoint.py`) that answers chat and `/embeddings` requests from a script
+and records what was sent, so no network or model is needed. They use it through
 `DataDesigner.preview`, and run every recipe through `DataDesigner.create`.
 
 ## Recipes

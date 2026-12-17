@@ -27,8 +27,6 @@ First release, tested against `data-designer` 0.9.3, 0.9.7, 0.10.0 and 1.2.0
 - `dedup-filter` processor: after generation, flags or drops exact duplicates, near
   duplicates (token Jaccard, sequence ratio or embedding cosine; thresholds in
   config) and held-out leakage, plus custom domain checks; a JSON trace per row.
-- `testing.StubEndpoint`: an offline OpenAI-compatible endpoint for tests (chat
-  and `/embeddings`).
 - Recipes on a made-up customer support desk: validated scenario generation,
   staged scenarios, critique and rewrite, simulated conversation trajectories,
   and a replay-verified SFT export; each runs end to end offline in the tests.
