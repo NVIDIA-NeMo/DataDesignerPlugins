@@ -2,7 +2,7 @@
 
 Column generators for validated generation in Data Designer, and a processor
 that flags or drops duplicates and held-out leakage. See the
-[README](../README.md) for a quick example and the runnable recipes.
+[README](../README.md) for a quick example.
 
 ## Installation
 
@@ -253,23 +253,7 @@ reaches the model as it would from any OpenAI client. A list of content parts
 The tests run Data Designer against an in-process OpenAI-compatible stub
 (`tests/stub_endpoint.py`) that answers chat and `/embeddings` requests from a script
 and records what was sent, so no network or model is needed. They use it through
-`DataDesigner.preview`, and run every recipe through `DataDesigner.create`.
-
-## Recipes
-
-Self-contained, runnable recipes on a made-up customer support desk (see the
-[catalog](recipes/README.md)):
-
-- [`recipes/validated_scenario_generation.py`](recipes/validated_scenario_generation.py):
-  test scenarios with code-checked policy outcomes, then a rubric judge.
-- [`recipes/staged_scenarios.py`](recipes/staged_scenarios.py): account, then
-  caller, with faults routed back to the stage that owns them.
-- [`recipes/critique_and_rewrite.py`](recipes/critique_and_rewrite.py): spoken
-  replies checked by rules and a JSON-verdict judge under one attempt budget.
-- [`recipes/simulated_conversation_trajectories.py`](recipes/simulated_conversation_trajectories.py):
-  an agent with tools and a user simulator, then replay, judge and admission.
-- [`recipes/replay_verified_sft_export.py`](recipes/replay_verified_sft_export.py):
-  admitted conversations, replayed again, to SFT JSONL.
+`DataDesigner.preview`.
 
 For the full plugin authoring guide, see the
 [main repository docs](https://nvidia-nemo.github.io/DataDesignerPlugins/authoring/).

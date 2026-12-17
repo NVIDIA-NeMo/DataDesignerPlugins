@@ -37,7 +37,6 @@ nav = [
     ]},
     {"data-designer-nemotron-voice-agent-sdg" = [
       {"Overview" = "plugins/data-designer-nemotron-voice-agent-sdg/index.md"},
-      {"Overview" = "plugins/data-designer-nemotron-voice-agent-sdg/recipes/README.md"},
     ]},
     {"data-designer-retrieval-sdg" = [
       {"Overview" = "plugins/data-designer-retrieval-sdg/index.md"},

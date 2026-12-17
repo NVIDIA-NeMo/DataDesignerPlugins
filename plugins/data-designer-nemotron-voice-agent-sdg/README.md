@@ -108,34 +108,16 @@ for errors that belong upstream. Prompts given as callables receive a context di
 (row columns plus `prompt`, `errors`, `previous`, `raw`, ...). The full reference
 is [docs/index.md](docs/index.md).
 
-## Recipes
-
-Runnable, self-contained recipes on a made-up customer support desk
-([catalog](docs/recipes/README.md)):
-
-| recipe | shows |
-| --- | --- |
-| [validated_scenario_generation.py](docs/recipes/validated_scenario_generation.py) | `repair-until-valid` with policy validators, then a rubric `critique-and-rewrite` |
-| [staged_scenarios.py](docs/recipes/staged_scenarios.py) | `staged-repair`: a failure routed back to the stage that owns it |
-| [critique_and_rewrite.py](docs/recipes/critique_and_rewrite.py) | a JSON-verdict judge with a shared attempt budget |
-| [simulated_conversation_trajectories.py](docs/recipes/simulated_conversation_trajectories.py) | `simulated-conversation` with a user simulator, an agent and tools, then replay, judge and admission |
-| [replay_verified_sft_export.py](docs/recipes/replay_verified_sft_export.py) | admitted conversations, replayed again, to SFT JSONL |
-
-```bash
-uv run docs/recipes/staged_scenarios.py --model-alias openai-text --num-records 5
-```
-
 ## Tests
 
 No network or model: the tests run Data Designer against an in-process
-OpenAI-compatible stub (`tests/stub_endpoint.py`), including
-every recipe end to end with `DataDesigner.create`.
+OpenAI-compatible stub (`tests/stub_endpoint.py`).
 
 ```bash
 uv run pytest tests        # or: cd tests && python -m unittest
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for releases. For the full plugin authoring guide,
+For the full plugin authoring guide,
 see the [main repository docs](https://nvidia-nemo.github.io/DataDesignerPlugins/authoring/).
 
 ## License
