@@ -13,15 +13,18 @@ Its implementation lives in `text_qa/`; the new pipeline lives in `multimodal/`.
 ## Installation
 
 From a repository checkout containing both pipelines, install into an active
-Python 3.10 or later environment:
+Python 3.11 or later environment:
 
 ```bash
 uv pip install ./plugins/data-designer-retrieval-sdg
 ```
 
-Released Text QA functionality is available through the NVIDIA-NeMo plugin index.
-Use the checkout installation above for the multimodal workflow until a release
-includes it:
+For `retrieval-structured` with Data Designer 1.2.0, use the source installation
+above. The published 0.3.0 wheel requires Pydantic below 2.14, which conflicts
+with Data Designer 1.2.0. The package index can therefore select 0.2.1, which
+lacks `retrieval-structured`.
+
+To install released Text QA functionality from the NVIDIA-NeMo plugin index, run
 
 ```bash
 uv pip install \

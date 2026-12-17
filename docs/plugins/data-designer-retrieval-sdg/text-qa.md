@@ -11,7 +11,7 @@ different from the inputs and outputs described here.
 
 ## Before You Start
 
-You need Python 3.10 or later, an active Python environment, a directory of text
+You need Python 3.11 or later, an active Python environment, a directory of text
 files, and credentials for your selected chat and embedding models. Install from
 the repository root:
 

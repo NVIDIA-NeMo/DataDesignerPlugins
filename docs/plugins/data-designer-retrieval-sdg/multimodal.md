@@ -18,7 +18,7 @@ prepared sources.
 
 You need the following:
 
-- Python 3.10 or later, an active Python environment, and `uv` for installation.
+- Python 3.11 or later, an active Python environment, and `uv` for installation.
   The installed plugin must contain `data_designer_retrieval_sdg.multimodal`.
 - An OpenAI-compatible chat-completions endpoint and credentials for explicitly
   selected generator and judge models. Both models must accept image inputs when

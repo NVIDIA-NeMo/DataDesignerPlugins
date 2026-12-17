@@ -17,8 +17,8 @@ from typing import Annotated, Any, Generic, Literal, Mapping, TypeVar
 import data_designer.config as dd
 import yaml
 from data_designer.config.base import ConfigBase
-from pydantic import ConfigDict, Field, model_validator
-from pydantic_settings import CliApp, CliSettingsSource, CliSuppress
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_settings import CliSettingsSource, CliSuppress
 
 from data_designer_retrieval_sdg.text_qa.seed_source import DocumentChunkerSeedSource
 
@@ -326,10 +326,12 @@ def _load_user_mapping(path: Path) -> tuple[dict[str, Any], ConfigSource]:
 
 
 def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
-    """Recursively merge mappings while replacing scalar and list values."""
+    """Merge nested settings into mappings or models and replace scalar and list values."""
     merged = copy.deepcopy(base)
     for key, value in override.items():
         existing = merged.get(key)
+        if isinstance(existing, BaseModel) and isinstance(value, Mapping):
+            existing = existing.model_dump(mode="python")
         if isinstance(existing, dict) and isinstance(value, Mapping):
             merged[key] = _deep_merge(existing, value)
         else:
@@ -425,19 +427,14 @@ def _load_run_config(
     if cli_settings_source is None:
         if cli_args is not None:
             raise ValueError("cli_args requires cli_settings_source")
-        config = model.model_validate(resolved)
     else:
         if cli_args is None:
             raise ValueError("cli_settings_source requires cli_args")
         cli_values = cli_settings_source(parsed_args=cli_args)()
         override_paths.extend(_leaf_paths(cli_values))
-        config = CliApp.run(
-            model,
-            cli_args=cli_args,
-            cli_settings_source=cli_settings_source,
-            **resolved,
-        )
+        resolved = _deep_merge(resolved, cli_values)
 
+    config = model.model_validate(resolved)
     environment_variables: tuple[str, ...] = ()
     if isinstance(config, GenerationRunConfig):
         config, environment_variables = resolve_generation_provider_environment(config)

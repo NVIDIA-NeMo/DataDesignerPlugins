@@ -127,7 +127,7 @@ def generate_pyproject(
 name = {toml_string(package_name)}
 version = "0.1.0"
 description = "Data Designer {slug} {spec.display_name} plugin"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     {toml_string(catalog_config.default_data_designer_requirement)},
 ]

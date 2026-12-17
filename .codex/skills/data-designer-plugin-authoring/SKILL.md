@@ -7,7 +7,7 @@ metadata:
 
 # Data Designer Plugin Authoring
 
-Use this skill for plugin work in the `DataDesignerPlugins` repo. The repo is a `uv` workspace with shared tooling in `devtools/` and one independent package per plugin under `plugins/*`. The Python baseline is 3.10+.
+Use this skill for plugin work in the `DataDesignerPlugins` repo. The repo is a `uv` workspace with shared tooling in `devtools/` and one independent package per plugin under `plugins/*`. The Python baseline is 3.11+.
 
 ## Context To Load
 
@@ -49,7 +49,7 @@ Read the generated files before editing them. If the generated class names stutt
 
 - Keep plugins self-contained. Do not add local dependencies on another plugin package.
 - Use absolute imports such as `from data_designer_my_plugin.config import MyPluginColumnConfig`.
-- Use Python 3.10+ annotations: `list[str]`, `A | B`, and `X | None`.
+- Use Python 3.11+ annotations: `list[str]`, `A | B`, and `X | None`.
 - Subclass `SingleColumnConfig` and define `column_type` as a `Literal["slug"]` with the same default string.
 - Add Pydantic validators for structural constraints so bad config fails during config construction.
 - Use the appropriate generator base, usually `ColumnGeneratorFullColumn[YourConfig]`.
