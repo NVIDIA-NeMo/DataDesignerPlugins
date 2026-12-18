@@ -49,6 +49,17 @@ Browse available Data Designer plugins by what they add to your data generation 
       <span class="plugin-doc-card__chips"><span class="plugin-doc-chip">document-translation</span></span>
     </span>
   </a>
+  <a class="plugin-doc-card" href="data-designer-nemotron-voice-agent-sdg/" aria-label="Open data-designer-nemotron-voice-agent-sdg documentation">
+    <span class="plugin-doc-card__header">
+      <span class="plugin-doc-card__title">data-designer-nemotron-voice-agent-sdg</span>
+      <span class="plugin-doc-card__version">v0.1.0</span>
+    </span>
+    <span class="plugin-doc-card__description">Validated generation for Data Designer: repair-until-valid, critique-and-rewrite, staged-repair and simulated-conversation columns, and a dedup-filter processor</span>
+    <span class="plugin-doc-card__section">
+      <span class="plugin-doc-card__label">Entry points</span>
+      <span class="plugin-doc-card__chips"><span class="plugin-doc-chip">critique-and-rewrite</span><span class="plugin-doc-chip">dedup-filter</span><span class="plugin-doc-chip">repair-until-valid</span><span class="plugin-doc-chip">simulated-conversation</span><span class="plugin-doc-chip">staged-repair</span></span>
+    </span>
+  </a>
   <a class="plugin-doc-card" href="data-designer-retrieval-sdg/" aria-label="Open data-designer-retrieval-sdg documentation">
     <span class="plugin-doc-card__header">
       <span class="plugin-doc-card__title">data-designer-retrieval-sdg</span>

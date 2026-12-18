@@ -15,6 +15,7 @@ members = [
     "data-designer-github",
     "data-designer-gym",
     "data-designer-nemotron-indic-translation",
+    "data-designer-nemotron-voice-agent-sdg",
     "data-designer-plugins-workspace",
     "data-designer-retrieval-sdg",
     "data-designer-template",
@@ -568,6 +569,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "data-designer", specifier = ">=1.2.0" }]
+
+[[package]]
+name = "data-designer-nemotron-voice-agent-sdg"
+version = "0.1.0"
+source = { editable = "plugins/data-designer-nemotron-voice-agent-sdg" }
+dependencies = [
+    { name = "data-designer" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "data-designer", specifier = ">=0.9.3,<2" }]
 
 [[package]]
 name = "data-designer-gym"

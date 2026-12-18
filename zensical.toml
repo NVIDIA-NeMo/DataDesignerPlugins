@@ -35,6 +35,9 @@ nav = [
     {"data-designer-nemotron-indic-translation" = [
       {"Overview" = "plugins/data-designer-nemotron-indic-translation/index.md"},
     ]},
+    {"data-designer-nemotron-voice-agent-sdg" = [
+      {"Overview" = "plugins/data-designer-nemotron-voice-agent-sdg/index.md"},
+    ]},
     {"data-designer-retrieval-sdg" = [
       {"Overview" = "plugins/data-designer-retrieval-sdg/index.md"},
       {"Create Your First Retrieval Bundle" = "plugins/data-designer-retrieval-sdg/first-run.md"},
