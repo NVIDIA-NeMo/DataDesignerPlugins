@@ -2,7 +2,7 @@
 
 Column generators for validated generation in Data Designer, and a processor
 that flags or drops duplicates and held-out leakage. See the
-[README](../README.md) for a quick example.
+[package README](https://github.com/NVIDIA-NeMo/DataDesignerPlugins/blob/main/plugins/data-designer-nemotron-voice-agent-sdg/README.md) for a quick example.
 
 ## Installation
 
