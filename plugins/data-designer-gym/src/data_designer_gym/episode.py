@@ -89,8 +89,12 @@ class GymEpisode:
         body: dict,
         *,
         headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
     ) -> dict:
-        """Send one JSON request. A caller can reuse its activation header on retry."""
+        """Send one JSON request, optionally overriding the episode deadline in seconds."""
+        timeout = self._timeout if timeout is None else timeout
+        if not 0 < timeout < float("inf"):
+            raise ValueError("Gym call timeout must be positive and finite")
         step = GymRequestConfig(route=request) if isinstance(request, str) else request
         if not isinstance(body, dict):
             raise GymCallError("request", "Gym request must be a JSON object")
@@ -102,7 +106,7 @@ class GymEpisode:
                 raise RuntimeError("Gym calls require an active episode context")
             try:
                 result = await asyncio.wait_for(
-                    self._post(self._client, step, body, headers=headers), timeout=self._timeout
+                    self._post(self._client, step, body, headers=headers, timeout=timeout), timeout=timeout
                 )
             except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
                 raise GymCallError("timeout", "Gym execution deadline exceeded") from exc
@@ -145,6 +149,7 @@ class GymEpisode:
         body: dict,
         *,
         headers: Mapping[str, str] | None = None,
+        timeout: float,
         allow_empty: bool = False,
     ) -> dict:
         # Carry Gym cookies between the configured resource and agent hosts.
@@ -161,7 +166,9 @@ class GymEpisode:
             if token_env not in self._tokens:
                 self._tokens[token_env] = _load_bearer_token(token_env)
             call_headers["Authorization"] = f"Bearer {self._tokens[token_env]}"
-        response = await client.request(step.method, endpoint + step.route, json=body, headers=call_headers)
+        response = await client.request(
+            step.method, endpoint + step.route, json=body, headers=call_headers, timeout=timeout
+        )
         self._retain_cookies(response)
         try:
             value = response.json()
@@ -216,7 +223,8 @@ class GymEpisode:
                 for step, body in self._cleanup_requests:
                     try:
                         response = await asyncio.wait_for(
-                            self._post(client, step, body, allow_empty=True), timeout=self._cleanup_timeout
+                            self._post(client, step, body, timeout=self._cleanup_timeout, allow_empty=True),
+                            timeout=self._cleanup_timeout,
                         )
                     except (TypeError, ValueError, httpx.HTTPError, asyncio.TimeoutError) as exc:
                         self.cleanup_errors.append(

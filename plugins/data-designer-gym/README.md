@@ -180,12 +180,36 @@ async def run_turns(endpoint, seed, prompts):
                 "/v1/responses",
                 {"input": prompt},
                 headers={"X-Ng-Agent-Activation": str(index)},
+                timeout=600,
             )
             responses.append(response)
     return responses, episode.cleanup_responses
 ```
 
-Each call has its own timeout. If you retry an activation supported by the deployment, reuse its activation ID and input. Exiting the context retains successful cleanup receipts in `episode.cleanup_responses`. If cleanup fails after a successful body, the context raises `GymCallError`. If the body raises, cleanup failures are available in `episode.cleanup_errors`.
+Pass `timeout` in seconds to override the episode default for a single request. The override applies to HTTP operations and the overall request deadline. Later calls and cleanup retain their configured deadlines. If you retry an activation supported by the deployment, reuse its activation ID and input. Exiting the context retains successful cleanup receipts in `episode.cleanup_responses`. If cleanup fails after a successful body, the context raises `GymCallError`. If the body raises, cleanup failures are available in `episode.cleanup_errors`.
+
+### Resumable task sessions
+
+Use `gym_task_session` with a Gym Resources Server that returns `sandbox_access` and an agent that supports `resume_harness_session`. Pass the task ID and task data from the same Gym task row.
+
+```python
+from data_designer_gym.session import gym_task_session
+
+
+async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
+    async with gym_task_session(
+        resources_endpoint=resources_endpoint,
+        agent_endpoint=agent_endpoint,
+        task_id=task_id,
+        task_data=task_data,
+    ) as session:
+        first = await session.respond("Inspect the project and propose a fix.")
+        last = await session.respond("Apply the fix and run the tests.", timeout=900)
+        verdict = await session.verify(timeout=300)
+        return first["content"], last["content"], verdict["reward"]
+```
+
+Send one new message at a time. Each reply contains `content` and `usage`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
 
 ### Gym episodes and response projections
 
@@ -363,15 +387,15 @@ Ingest also exposes `rollout_id`, `attempt`, `task_id` and `environment_server`,
 
 ## Current scope
 
-Implemented plugin features are resource/harness HTTP columns, the `GymEpisode` session client, retained native evidence, optional episode-outcome interpretation and projections, task export, and rollout ingestion. Row IDs must be supplied by the workflow; generated attempt IDs are retained in artifacts but are not automatically injected into service requests.
+Implemented plugin features are resource/harness HTTP columns, `GymEpisode` and `gym_task_session`, retained native evidence, optional episode-outcome interpretation and projections, task export, and rollout ingestion. Row IDs must be supplied by the workflow; generated attempt IDs are retained in artifacts but are not automatically injected into service requests.
 
-The optional Pi service has its own runtime and lifecycle. Caller-specific probes, wrappers, recorders, and cleanup shims live alongside their workflows. Whole-episode HTTP calls do not establish support for a UserSim loop inside DD, sandbox sessions, or arbitrary Gym environments. Runtime orchestration and Harbor adapters remain outside this initial integration.
+The optional Pi service has its own runtime and lifecycle. Callers supply running Gym endpoints and choose when to send each turn. The Resources Server provisions the workspace. Runtime orchestration and Harbor adapters remain outside this integration.
 
 ## Proposed follow-up stages
 
 These are technical milestones for discussion, not approved delivery commitments:
 
-1. **Multi-turn probe integration.** Exercise `GymEpisode` in a public multi-call conversation with stable identity, downstream evidence, typed failures, cancellation, and zero leaked sessions.
+1. **Multi-turn example.** Exercise `gym_task_session` in a public multi-call conversation with stable identity, downstream evidence, typed failures, cancellation, and zero leaked sessions.
 2. **Shared model admission/accounting:** prove DD and Gym calls to the same model share an admission budget and usage ledger; test rate limits from either caller, cancellation, and separate caller totals.
 3. **Managed worker lifecycle and Slurm planning:** plan service and peak sandbox resources before submission; start each compatible graph once per worker attempt, gate generation on readiness, and verify cleanup on success, startup failure, service crash, cancellation, and retry.
 4. **Sandbox persistence workflow:** pin one sandbox provider and coding harness; create a file in one DD stage, restart the agent service, resume the same conversation/workspace in a follow-up stage, verify the file change and cross-row isolation, and remove owned resources. Define interrupted-turn recovery separately from completed-turn persistence.
