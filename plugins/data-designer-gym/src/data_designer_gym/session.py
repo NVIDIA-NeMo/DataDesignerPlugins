@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from data_designer_gym.columns import final_assistant_answer
 from data_designer_gym.config import GymRequestConfig
-from data_designer_gym.episode import GymCallError, GymEpisode
+from data_designer_gym.episode import GymCallError, GymEpisode, _validate_call_timeout
 
 
 class GymTaskSession:
@@ -22,6 +22,7 @@ class GymTaskSession:
     ):
         self.resources = resources
         self._agent = agent
+        self._agent_closed = False
         self._session_id = session_id
         self._task_data = task_data
         self._timeout = activation_timeout
@@ -31,6 +32,13 @@ class GymTaskSession:
 
     async def respond(self, message: str, *, timeout: float | None = None) -> dict:
         """Send only the new user text. A failed activation invalidates the previous submission."""
+        if self._agent_closed:
+            raise RuntimeError("Cannot respond after closing the agent")
+        if not isinstance(message, str):
+            raise TypeError("Gym messages must be strings")
+        _validate_call_timeout(timeout)
+        if self._activation and self._harness_id is None:
+            raise GymCallError("response", "Cannot resume without a confirmed harness session")
         self._submission = None
         self._activation += 1
         body = {"input": message}
@@ -40,22 +48,26 @@ class GymTaskSession:
             headers={"X-Ng-Agent-Activation": str(self._activation)},
             timeout=self._timeout if timeout is None else timeout,
         )
-        answer = final_assistant_answer(response)
         metadata = response.get("metadata")
-        usage = response.get("usage")
-        if not isinstance(metadata, dict) or (usage is not None and not isinstance(usage, dict)):
-            raise GymCallError("response", "Malformed agent response metadata or usage")
+        if not isinstance(metadata, dict):
+            raise GymCallError("response", "Malformed agent response metadata")
         harness_id = metadata.get("harness_session_id")
         if not isinstance(harness_id, str) or not harness_id or self._harness_id not in (None, harness_id):
             raise GymCallError("response", "Missing or changed harness session")
         if metadata.get("activation_id") != str(self._activation):
             raise GymCallError("response", "Unexpected activation ID")
+        # Even an incomplete activation establishes which harness owns the conversation.
         self._harness_id = harness_id
+        answer = final_assistant_answer(response)
+        usage = response.get("usage")
+        if usage is not None and not isinstance(usage, dict):
+            raise GymCallError("response", "Malformed agent response usage")
         self._submission = {**self._task_data, "responses_create_params": body, "response": response}
         return {"content": answer, "usage": usage or {}}
 
     async def close_agent(self) -> None:
         """Require a positive close receipt before a verifier can consume the workspace."""
+        self._agent_closed = True
         if await self._agent.close():
             raise GymCallError("cleanup", "Gym agent cleanup failed")
         (receipt,) = self._agent.cleanup_responses
@@ -64,13 +76,16 @@ class GymTaskSession:
 
     async def verify(self, *, timeout: float | None = None) -> dict:
         """Close the agent and grade the last completed turn once."""
+        _validate_call_timeout(timeout)
         if self._submission is None:
             raise GymCallError("request", "Verification requires a completed activation")
         await self.close_agent()
         submission, self._submission = self._submission, None
         verdict = await self.resources.call("/verify", submission, timeout=timeout)
-        if verdict.get("mask_sample") or type(verdict.get("reward")) not in (int, float):
-            raise GymCallError("verification", "Gym did not return a usable verdict")
+        if verdict.get("mask_sample"):
+            raise GymCallError("verification", "Gym masked the sample", response=verdict)
+        if type(verdict.get("reward")) not in (int, float):
+            raise GymCallError("verification", "Gym returned an invalid reward", response=verdict)
         return verdict
 
 
@@ -83,8 +98,11 @@ async def gym_task_session(
     task_data: dict,
     activation_timeout: float = 600,
     timeout: float = 900,
+    cleanup_timeout: float = 10,
 ) -> AsyncIterator[GymTaskSession]:
     """Seed the task, lend its sandbox to the agent, and always release both in reverse order."""
+    if not isinstance(task_data, dict) or not isinstance(task_id, dict):
+        raise TypeError("Gym task_id and task_data must be dictionaries")
     if not 0 < activation_timeout < float("inf"):
         raise ValueError("activation_timeout must be positive and finite")
     session_id = uuid4().hex
@@ -94,13 +112,13 @@ async def gym_task_session(
     resources = GymEpisode(
         resources_endpoint,
         timeout=timeout,
-        cleanup_timeout=timeout,
+        cleanup_timeout=cleanup_timeout,
         cleanup=[(GymRequestConfig(route="/close_session"), task)],
     )
     client = GymEpisode(
         agent_endpoint,
         timeout=timeout,
-        cleanup_timeout=timeout,
+        cleanup_timeout=cleanup_timeout,
         cleanup=[(GymRequestConfig(route="/v1/agent_sessions/close"), agent)],
     )
     async with resources:

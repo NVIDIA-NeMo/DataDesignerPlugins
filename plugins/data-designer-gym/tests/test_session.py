@@ -48,12 +48,15 @@ def handle(request, *, failure, calls):
         assert request.extensions["timeout"]["read"] == (600 if turn == 1 else 75)
         assert body == {"input": f"text {turn}"}
         assert request.headers["x-ng-agent-activation"] == str(turn)
+        if failure == "missing" and turn == 1:
+            return httpx.Response(200, json={"metadata": {"activation_id": "1"}})
         return httpx.Response(
             200,
             json={
+                "status": "incomplete" if failure == "interrupted" and turn == 1 else "completed",
                 "metadata": {
                     "activation_id": "0" if failure == "activation" else str(turn),
-                    "harness_session_id": "other" if failure == "harness" and turn == 2 else "same",
+                    "harness_session_id": "other" if failure in ("harness", "interrupted") and turn == 2 else "same",
                 },
                 "output": [
                     {
@@ -71,42 +74,143 @@ def handle(request, *, failure, calls):
         assert request.extensions["timeout"]["read"] == 42
         assert calls[-2] == CLOSE
         assert body["name"] == "test" and body["response"]["metadata"]["activation_id"] == "2"
+        if failure == "reward":
+            return httpx.Response(200, json={"reward": True})
         return httpx.Response(200, json={"reward": 0, "mask_sample": failure == "verify"})
     assert route == "/close_session"
     return httpx.Response(200, json={} if failure == "task_close" else body)
 
 
-async def run_session(failure):
-    async with gym_task_session(
+def open_session(**kwargs):
+    return gym_task_session(
         resources_endpoint="http://resources",
         agent_endpoint="http://agent",
         task_id={"taskset": "tests", "task_id": "one"},
-        task_data={"name": "test"},
-    ) as session:
+        task_data=kwargs.pop("task_data", {"name": "test"}),
+        **kwargs,
+    )
+
+
+async def run_session(failure):
+    async with open_session() as session:
         if failure == "cancel":
             raise asyncio.CancelledError
-        for i in (1, 2):
-            assert (await session.respond(f"text {i}", timeout=None if i == 1 else 75))["content"] == "done"
+        if failure == "missing":
+            with pytest.raises(GymCallError, match="Missing"):
+                await session.respond("text 1")
+        elif failure == "interrupted":
+            with pytest.raises(GymCallError, match="not completed"):
+                await session.respond("text 1")
+        else:
+            assert (await session.respond("text 1"))["content"] == "done"
+        assert (await session.respond("text 2", timeout=75))["content"] == "done"
         assert (await session.verify(timeout=42))["reward"] == 0
         with pytest.raises(GymCallError, match="completed activation"):
             await session.verify()
 
 
 @pytest.mark.parametrize(
-    "failure", [None, "seed", "agent", "activation", "harness", "close", "verify", "task_close", "cancel"]
+    "failure",
+    [
+        None,
+        "seed",
+        "agent",
+        "activation",
+        "harness",
+        "interrupted",
+        "missing",
+        "close",
+        "verify",
+        "reward",
+        "task_close",
+        "cancel",
+    ],
 )
 def test_borrowed_workspace_lifecycle(monkeypatch, failure):
     calls = []
     handler = partial(handle, failure=failure, calls=calls)
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)))
     if failure:
-        with pytest.raises(asyncio.CancelledError if failure == "cancel" else GymCallError):
+        with pytest.raises(asyncio.CancelledError if failure == "cancel" else GymCallError) as exc:
             asyncio.run(run_session(failure))
+        if failure in ("verify", "reward"):
+            assert exc.value.kind == "verification"
+            assert exc.value.response == (
+                {"reward": 0, "mask_sample": True} if failure == "verify" else {"reward": True}
+            )
+        if failure == "interrupted":
+            assert "changed harness" in str(exc.value)
+        if failure == "missing":
+            assert "Cannot resume" in str(exc.value) and calls.count(RESPOND) == 1
     else:
         asyncio.run(run_session(failure))
     assert calls[-1] == "/close_session" and calls.count("/close_session") == 1
     assert calls.count(CLOSE) == (0 if failure == "seed" else 1)
-    assert calls.count("/verify") == int(failure in (None, "verify", "task_close"))
+    assert calls.count("/verify") == int(failure in (None, "verify", "reward", "task_close"))
+
+
+async def validate_before_sending(calls):
+    with pytest.raises(TypeError, match="task_data"):
+        async with open_session(task_data="invalid"):
+            pytest.fail("invalid task was seeded")
+    assert not calls
+    async with open_session() as session:
+        await session.respond("text 1")
+        with pytest.raises(ValueError, match="positive and finite"):
+            await session.respond("text 2", timeout=0)
+        with pytest.raises(TypeError, match="strings"):
+            await session.respond(None)
+        await session.respond("text 2", timeout=75)
+        with pytest.raises(ValueError, match="positive and finite"):
+            await session.verify(timeout=float("nan"))
+        assert CLOSE not in calls
+        await session.close_agent()
+        with pytest.raises(RuntimeError, match="closing"):
+            await session.respond("too late")
+        assert (await session.verify(timeout=42))["reward"] == 0
+
+
+def test_invalid_calls_preserve_session(monkeypatch):
+    calls = []
+    transport = httpx.MockTransport(partial(handle, failure=None, calls=calls))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    asyncio.run(validate_before_sending(calls))
+    assert calls.count(RESPOND) == 2 and calls.count(CLOSE) == 1
+
+
+async def stalled_agent(request, *, calls, started):
+    if request.url.path == RESPOND:
+        calls.append(RESPOND)
+        started.set()
+        await asyncio.Event().wait()
+    if request.url.path == CLOSE:
+        calls.append(CLOSE)
+        assert request.extensions["timeout"]["read"] == 0.05
+        await asyncio.Event().wait()
+    return handle(request, failure=None, calls=calls)
+
+
+async def send_turn():
+    async with open_session(cleanup_timeout=0.05) as session:
+        await session.respond("text 1")
+
+
+async def cancel_turn(monkeypatch, calls):
+    started = asyncio.Event()
+    handler = partial(stalled_agent, calls=calls, started=started)
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)))
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(send_turn())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+def test_cancellation_bounds_agent_close_and_releases_task(monkeypatch):
+    calls = []
+    asyncio.run(cancel_turn(monkeypatch, calls))
+    assert calls[-3:] == [RESPOND, CLOSE, "/close_session"]
 
 
 async def check_deadline(request, *, deadlines):

@@ -205,6 +205,8 @@ async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
 
 Send one new message at a time. Each reply contains `content` and `usage`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
 
+`verify(timeout=...)` bounds the grading request. Each close has its own `cleanup_timeout` (10 seconds by default). Invalid timeouts leave the session unchanged. After a failed activation, only a new completed response from the same harness can be graded. Start a fresh session if the first activation returned no harness ID. A masked sample or invalid reward raises `GymCallError` with the verdict in `error.response`.
+
 ### Gym episodes and response projections
 
 Use `response_protocol="gym-episode"` on a resource column to interpret Gym's `result` / `failure` envelope. The existing `status` and `failure_kind` continue to describe the call and cleanup. The additional `episode_status`, `episode_failure_kind`, `episode_failure_reason`, `episode_failure_stage`, `episode_terminal`, `reward` and `mask_sample` describe the episode. A returned result is `completed` even when its reward is zero or its sample is masked; filtering and acceptance stay in the workflow. Malformed outcome fields produce a `response` failure, with the original response retained in the artifact.

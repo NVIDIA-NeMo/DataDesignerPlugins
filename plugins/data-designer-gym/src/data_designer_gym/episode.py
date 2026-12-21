@@ -27,6 +27,11 @@ class GymCallError(ValueError):
         self.http_status = http_status
 
 
+def _validate_call_timeout(timeout: float | None) -> None:
+    if timeout is not None and not 0 < timeout < float("inf"):
+        raise ValueError("Gym call timeout must be positive and finite")
+
+
 def _load_bearer_token(name: str) -> str:
     token = os.environ.get(name)
     if not token:
@@ -93,8 +98,7 @@ class GymEpisode:
     ) -> dict:
         """Send one JSON request, optionally overriding the episode deadline in seconds."""
         timeout = self._timeout if timeout is None else timeout
-        if not 0 < timeout < float("inf"):
-            raise ValueError("Gym call timeout must be positive and finite")
+        _validate_call_timeout(timeout)
         step = GymRequestConfig(route=request) if isinstance(request, str) else request
         if not isinstance(body, dict):
             raise GymCallError("request", "Gym request must be a JSON object")
