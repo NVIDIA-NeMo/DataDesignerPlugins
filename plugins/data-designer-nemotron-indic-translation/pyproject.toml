@@ -5,9 +5,9 @@
 name = "data-designer-nemotron-indic-translation"
 version = "0.1.0"
 description = "Document translation (with optional windowing for long documents and deterministic script remapping) plugin for Nemotron Indic-language pretraining data"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "data-designer>=0.9.7",
+    "data-designer>=1.2.0",
     # tokenizers, not transformers: windowed translation only needs token counts for window
     # sizing, and transformers 5.x demands huggingface-hub>=1.5, which conflicts with older
     # pinned hub versions in some deployment containers. tokenizers 0.22's bound is

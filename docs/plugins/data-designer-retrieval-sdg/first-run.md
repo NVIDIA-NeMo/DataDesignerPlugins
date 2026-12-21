@@ -11,7 +11,7 @@ material. One page is not enough to assess training or retrieval quality.
 
 ## 1. Install and Configure Models
 
-Use a repository checkout containing the multimodal workflow, Python 3.10 or
+Use a repository checkout containing the multimodal workflow, Python 3.11 or
 later, an active Python environment, and `uv`. From the repository root, run:
 
 ```bash

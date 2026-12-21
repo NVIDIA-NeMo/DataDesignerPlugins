@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "httpx"]
+test = ["pytest", "httpx>=0.29.0,<1"]
 
 [project.scripts]
 dd-gym-pi-sessions = "dd_gym_pi_sessions.app:main"

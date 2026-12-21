@@ -34,10 +34,14 @@ git add catalog/plugins.json
 git commit -m "feat(data-designer-my-plugin): register catalog entry"
 ```
 
-Subsequent version releases reuse the existing registration. If package
-registration metadata must be corrected later, use
-`uv run ddp catalog register data-designer-my-plugin --replace` deliberately and
-commit the catalog change.
+The catalog deploys when changes merge to `main`. Keep compatibility metadata
+aligned with published wheels until you prepare the corresponding release.
+If the new version changes the Python or Data Designer requirements, refresh
+that package's registration alongside the version bump and commit the result.
+
+```bash
+uv run ddp catalog register data-designer-my-plugin --replace
+```
 
 ## Release from main
 

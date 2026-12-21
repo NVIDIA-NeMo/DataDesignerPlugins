@@ -3,7 +3,7 @@
 # Repo Facts
 
 This repo is a `uv` workspace with shared dev tooling in `devtools/` and one independent package per plugin under `plugins/*`.
-The Python compatibility baseline here is 3.10+, not 3.11-only.
+The minimum supported versions are Python 3.11 and Data Designer 1.2.0.
 Use `plugins/data-designer-template/` as the reference implementation before inventing new structure.
 
 Example layout:
@@ -149,7 +149,7 @@ If the PR is not user-facing, use the section to show the maintainer workflow or
 # Development Style
 
 Tests should be written around public interfaces.
-Use modern Python 3.10+ style type annotations such as `list[str]`, `A | B`, and `X | None`.
+Use modern Python 3.11+ style type annotations such as `list[str]`, `A | B`, and `X | None`.
 Utilize full Google-style docstrings for implemented functionality.
 Do not use private helper closures or function-in-function definitions.
 Favor reusable, composable functions that can be combined in higher-level functions.

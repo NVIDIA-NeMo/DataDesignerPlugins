@@ -828,11 +828,11 @@ def test_main_includes_template_plugin() -> None:
         },
         "compatibility": {
             "python": {
-                "specifier": ">=3.10",
+                "specifier": ">=3.11",
             },
             "data_designer": {
-                "requirement": "data-designer>=0.9.7",
-                "specifier": ">=0.9.7",
+                "requirement": "data-designer>=1.2.0",
+                "specifier": ">=1.2.0",
                 "marker": None,
             },
         },

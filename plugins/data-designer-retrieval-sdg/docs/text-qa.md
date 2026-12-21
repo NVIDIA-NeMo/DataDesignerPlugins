@@ -11,7 +11,7 @@ different from the inputs and outputs described here.
 
 ## Before You Start
 
-You need Python 3.10 or later, an active Python environment, a directory of text
+You need Python 3.11 or later, an active Python environment, a directory of text
 files, and credentials for your selected chat and embedding models. Install from
 the repository root:
 
@@ -157,7 +157,7 @@ a fresh run otherwise. Data Designer owns checkpoint discovery, compatibility
 checks, and partial-result cleanup. `buffer_size` controls its write granularity;
 it is not a hard bound on peak memory during final profiling.
 
-Multimodal's `resume: true` and request cache apply only to the
+Multimodal's `resume: true` and stage checkpoints apply only to the
 [multimodal pipeline](multimodal.md#resume-an-interrupted-run).
 
 ## Use the Python API

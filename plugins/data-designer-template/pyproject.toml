@@ -5,9 +5,9 @@
 name = "data-designer-template"
 version = "0.1.0"
 description = "Template Data Designer plugin — text transform column generator"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "data-designer>=0.9.7",
+    "data-designer>=1.2.0",
 ]
 license = "Apache-2.0"
 readme = "README.md"

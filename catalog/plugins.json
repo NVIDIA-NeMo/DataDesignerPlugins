@@ -95,8 +95,8 @@
           "specifier": ">=3.10"
         },
         "data_designer": {
-          "requirement": "data-designer>=0.9.4",
-          "specifier": ">=0.9.4",
+          "requirement": "data-designer>=0.9.7",
+          "specifier": ">=0.9.7",
           "marker": null
         }
       },

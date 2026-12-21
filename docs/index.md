@@ -40,7 +40,7 @@ DataDesignerPlugins/
 
 - Use the `ddp` CLI to scaffold new plugins.
 - Keep plugins self-contained.
-- Target Python 3.10 and newer.
+- Require Python 3.11 or newer and Data Designer 1.2.0 or newer.
 - Write tests around public interfaces.
 - Regenerate generated metadata when plugin docs or ownership changes.
 - Register a package in `catalog/plugins.json` only when preparing its first

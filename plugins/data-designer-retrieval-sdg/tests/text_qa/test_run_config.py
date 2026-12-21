@@ -250,6 +250,26 @@ def test_generation_config_precedence_is_model_then_file_then_programmatic_then_
     assert loaded.override_paths == ("pipeline.min_complexity", "seed_source.multi_doc", "buffer_size")
 
 
+@pytest.mark.parametrize(
+    "pipeline",
+    [{"max_hops": 2}, GenerationPipelineConfig(max_hops=2)],
+    ids=["mapping", "model"],
+)
+def test_generation_config_validates_cli_values_against_programmatic_overrides(
+    pipeline: dict[str, int] | GenerationPipelineConfig,
+) -> None:
+    parser = argparse.ArgumentParser()
+    source = CliSettingsSource(GenerationRunConfig, root_parser=parser, cli_kebab_case=True)
+    args = parser.parse_args(["--pipeline.min-hops", "3"])
+
+    with pytest.raises(ValidationError, match="min_hops must be less than or equal to max_hops"):
+        load_generation_config(
+            cli_overrides={"pipeline": pipeline},
+            cli_args=args,
+            cli_settings_source=source,
+        )
+
+
 def test_file_loader_rejects_unknown_fields_in_files_and_programmatic_overrides(tmp_path: Path) -> None:
     config_path = tmp_path / "invalid.yaml"
     config_path.write_text("pipeline:\n  num_pair: 10\n", encoding="utf-8")

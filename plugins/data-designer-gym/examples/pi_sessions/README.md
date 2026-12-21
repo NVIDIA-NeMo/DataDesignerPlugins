@@ -2,7 +2,7 @@
 
 This optional experimental service extends Gym's upstream `PiAgent` with completed-turn persistence. It reuses upstream model configuration, Responses conversion, Gym-side usage accounting, and agent observations. The extension owns native Pi history, per-conversation workspaces, process cleanup, and committed-response replay. It runs separately from the DD plugin; no upstream Gym changes or DD column changes are required.
 
-The pinned runtime is Gym `58b3240e04f1fa2061328a5d9a8ec7581262f8eb` and Pi `1.2.0`. Keep it in its own Python environment (Python >=3.13.14; Python 3.14 works). The main DD plugin retains its Python 3.10 baseline. Install from this directory:
+The pinned runtime is Gym `58b3240e04f1fa2061328a5d9a8ec7581262f8eb` and Pi `1.2.0`. Keep it in its own Python environment (Python >=3.13.14; Python 3.14 works). The main Data Designer plugin requires Python 3.11 or newer. Install from this directory:
 
 ```bash
 make install PYTHON=python3.14

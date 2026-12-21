@@ -15,22 +15,16 @@ uv pip install \
     data-designer-gym
 ```
 
-For Data Designer 1.0.0, use Python 3.11 or newer. From a source checkout, start in `plugins/data-designer-gym`:
+The plugin requires Python 3.11 or newer and Data Designer 1.2.0 or newer.
+To install from a source checkout, run these commands in `plugins/data-designer-gym`.
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python 'data-designer==1.0.0' .
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python 'data-designer==1.2.0' .
 ```
 
-The package declares Python >=3.10 and DD >=0.9.7. The checked combinations below are narrower than those dependency ranges; other combinations require validation.
-
-| Check | DD runtime | Gym runtime |
-| --- | --- | --- |
-| Plugin suite | DD 1.0.0, Python 3.11.9 and 3.12.12 | Simulated HTTP responses |
-| Installed wheel and local resource example | DD 1.0.0, Python 3.12.12 | Gym `58b3240e04f1fa2061328a5d9a8ec7581262f8eb`, Python 3.14.10 |
-| Plugin suite | DD 0.9.7, Python 3.10.21 and 3.12.12 | Simulated HTTP responses |
-| Installed wheel and local resource example | DD 0.9.7, Python 3.10.21 | Gym `58b3240e04f1fa2061328a5d9a8ec7581262f8eb`, Python 3.14.4 |
-| Optional Pi restart smoke | DD 0.9.7, Python 3.10.21 | Same Gym revision, Python 3.14.4, Pi 1.2.0, Node 25.9.0 |
+The plugin suite passed on Python 3.11.9 with Data Designer 1.2.0 using simulated HTTP responses.
+The local resource and Pi examples use a separate Gym environment.
 
 ### First local run
 
@@ -228,6 +222,12 @@ builder.add_column(GymResourceColumnConfig(
 ```
 
 `response_fields` maps output names to dot-separated JSON object paths. On a resource column it replaces the inline `response_json` with the projection. Missing optional paths become null; `{}` keeps an empty inline object. Omitting the option preserves the existing full resource response. The full response remains in the attempt artifact in every case. Harness columns can also set `response_fields` to add projected `response_json` to their existing evidence column without changing the answer text.
+
+Set `row_addressable_artifacts=True` to group attempts under `gym/<column key>/<row directory>/`. The directory uses an escaped row ID with a hash suffix, or a hash for long IDs. Attempts with a missing or invalid row ID go under `gym/<column key>/no-row-id/`. The relative `artifact` value locates the attempt within the DD dataset. Each attempt keeps its own filename.
+
+The cell and artifact include a UTC `started_at` and monotonic `elapsed_s` in seconds. Timing starts after admission and covers setup, the request, and cleanup. Failures before admission have null timings. Transport failures and execution timeouts also record `exception_type`.
+
+Set `inline_response=False` to omit `response_json` and expose an absolute `artifact_path` for downstream Python consumers on the same filesystem. Read the native payload from the artifact's `response` key. The cell still includes status and episode metadata, and harness columns still return their final answer. Use `response_fields` only with inline output.
 
 This calls a whole Gym-hosted episode. It does not move UserSim's conversation loop into DD or add a sandbox client. Prepare the native episode request separately; the task exporter still uses its existing Responses-based task format. Align the column timeout with the deployed server's episode deadline and cleanup budget.
 
