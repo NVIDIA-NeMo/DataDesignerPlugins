@@ -178,6 +178,35 @@ def test_invalid_calls_preserve_session(monkeypatch):
     assert calls.count(RESPOND) == 2 and calls.count(CLOSE) == 1
 
 
+async def delayed_response(request, *, calls):
+    await asyncio.sleep(0)  # Let the overlapping call run before the HTTP response arrives.
+    return handle(request, failure=None, calls=calls)
+
+
+async def check_overlap():
+    async with open_session() as session:
+        await session.respond("text 1")
+        reply, rejected = await asyncio.gather(
+            session.respond("text 2", timeout=75), session.respond("overlap"), return_exceptions=True
+        )
+        assert isinstance(rejected, RuntimeError) and "in progress" in str(rejected)
+        assert reply["content"] == "done"
+        verdict, rejected = await asyncio.gather(
+            session.verify(timeout=42), session.verify(timeout=42), return_exceptions=True
+        )
+        assert isinstance(rejected, GymCallError) and "completed activation" in str(rejected)
+        assert verdict["reward"] == 0
+
+
+def test_overlapping_calls_fail_before_sending(monkeypatch):
+    calls = []
+    transport = httpx.MockTransport(partial(delayed_response, calls=calls))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    asyncio.run(check_overlap())
+    assert calls.count(RESPOND) == 2
+    assert calls[-3:] == [CLOSE, "/verify", "/close_session"]
+
+
 async def stalled_agent(request, *, calls, started):
     if request.url.path == RESPOND:
         calls.append(RESPOND)

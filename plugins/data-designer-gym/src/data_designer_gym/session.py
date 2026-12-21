@@ -27,6 +27,7 @@ class GymTaskSession:
         self._task_data = task_data
         self._timeout = activation_timeout
         self._activation = 0
+        self._responding = False
         self._harness_id = None
         self._submission = None
 
@@ -34,6 +35,8 @@ class GymTaskSession:
         """Send only the new user text. A failed activation invalidates the previous submission."""
         if self._agent_closed:
             raise RuntimeError("Cannot respond after closing the agent")
+        if self._responding:
+            raise RuntimeError("A Gym task response is already in progress")
         if not isinstance(message, str):
             raise TypeError("Gym messages must be strings")
         _validate_call_timeout(timeout)
@@ -42,12 +45,16 @@ class GymTaskSession:
         self._submission = None
         self._activation += 1
         body = {"input": message}
-        response = await self._agent.call(
-            "/v1/responses",
-            body,
-            headers={"X-Ng-Agent-Activation": str(self._activation)},
-            timeout=self._timeout if timeout is None else timeout,
-        )
+        self._responding = True
+        try:
+            response = await self._agent.call(
+                "/v1/responses",
+                body,
+                headers={"X-Ng-Agent-Activation": str(self._activation)},
+                timeout=self._timeout if timeout is None else timeout,
+            )
+        finally:
+            self._responding = False
         metadata = response.get("metadata")
         if not isinstance(metadata, dict):
             raise GymCallError("response", "Malformed agent response metadata")
@@ -79,8 +86,8 @@ class GymTaskSession:
         _validate_call_timeout(timeout)
         if self._submission is None:
             raise GymCallError("request", "Verification requires a completed activation")
-        await self.close_agent()
         submission, self._submission = self._submission, None
+        await self.close_agent()
         verdict = await self.resources.call("/verify", submission, timeout=timeout)
         if verdict.get("mask_sample"):
             raise GymCallError("verification", "Gym masked the sample", response=verdict)

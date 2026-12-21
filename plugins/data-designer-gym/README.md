@@ -203,7 +203,7 @@ async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
         return first["content"], last["content"], verdict["reward"]
 ```
 
-Send one new message at a time. Each reply contains `content` and `usage`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
+Send one new message at a time. Overlapping `respond()` calls on the same session raise `RuntimeError` before sending another request. Each reply contains `content` and `usage`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
 
 `verify(timeout=...)` bounds the grading request. Each close has its own `cleanup_timeout` (10 seconds by default). Invalid timeouts leave the session unchanged. After a failed activation, only a new completed response from the same harness can be graded. Start a fresh session if the first activation returned no harness ID. A masked sample or invalid reward raises `GymCallError` with the verdict in `error.response`.
 
