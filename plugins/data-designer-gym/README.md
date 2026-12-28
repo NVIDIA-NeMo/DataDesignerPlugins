@@ -152,6 +152,67 @@ Cleanup failure marks the call failed and clears a harness answer; artifact-writ
 
 Servers must implement their own execution restrictions, database allowlists, deadlines, and cleanup semantics. Run stateful Gym services with one worker unless the deployed revision explicitly supports more. The plugin uses direct HTTP connections (`trust_env=False`), so it does not inherit proxy environment variables.
 
+### Reusable session client
+
+Use `GymEpisode` to send ordered requests to trusted Gym services within one async context. The client retains session cookies and configured response headers across calls. Register cleanup requests before sending the first call so they also run after a failed initialization or cancellation.
+
+This example sends two completed turns to a Gym agent that supports session continuation. Supply a seed request for the target Gym deployment. For OpenCode, set `continuation` to `{"mode": "resume_harness_session"}` in the seed request.
+
+```python
+from data_designer_gym import GymEpisode
+from data_designer_gym.config import GymRequestConfig
+
+
+async def run_turns(endpoint, seed, prompts):
+    close = GymRequestConfig(route="/v1/agent_sessions/close")
+    close_body = {key: seed[key] for key in ("agent_session_id", "episode_id")}
+    responses = []
+    async with GymEpisode(endpoint, cleanup=[(close, close_body)]) as episode:
+        await episode.call("/v1/agent_sessions", seed)
+        for index, prompt in enumerate(prompts, start=1):
+            response = await episode.call(
+                "/v1/responses",
+                {"input": prompt},
+                headers={"X-Ng-Agent-Activation": str(index)},
+                timeout=600,
+            )
+            responses.append(response)
+    return responses, episode.cleanup_responses
+```
+
+Pass `timeout` in seconds to override the episode default for a single request. The override applies to HTTP operations and the overall request deadline. Later calls and cleanup retain their configured deadlines. If you retry an activation supported by the deployment, reuse its activation ID and input. Exiting the context retains successful cleanup receipts in `episode.cleanup_responses`. If cleanup fails after a successful body, the context raises `GymCallError`. If the body raises, cleanup failures are available in `episode.cleanup_errors`.
+
+### Resumable task sessions
+
+Use `gym_task_session` with a Gym Resources Server that returns `sandbox_access` and an agent that supports `resume_harness_session`. Pass the task ID and task data from the same Gym task row.
+
+```python
+from data_designer_gym import gym_task_session
+
+
+async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
+    async with gym_task_session(
+        resources_endpoint=resources_endpoint,
+        agent_endpoint=agent_endpoint,
+        task_id=task_id,
+        task_data=task_data,
+    ) as session:
+        first = await session.respond("Inspect the project and propose a fix.")
+        last = await session.respond("Apply the fix and run the tests.", timeout=900)
+        verdict = await session.verify(timeout=300)
+        return first["content"], last["content"], verdict["reward"]
+```
+
+Send one new message at a time. Overlapping `respond()` calls on the same session raise `RuntimeError` before sending another request. Each reply includes `content`, `usage` and the full agent `response`. Inspect `reply["response"]["output"]` for `function_call` and `function_call_output` items paired by `call_id`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
+
+`verify(timeout=...)` bounds the grading request. Each close has its own `cleanup_timeout` (10 seconds by default). Invalid timeouts leave the session unchanged. After a failed activation, only a new completed response from the same harness can be graded. Start a fresh session if the first activation returned no harness ID. A masked sample or invalid reward raises `GymCallError` with the verdict in `error.response`.
+
+For model-call capture, enable `observability_enabled` and configure `model_call_capture_dir` on the Gym model server. Pass `use_rollout_prefix=True` to `gym_task_session` to send each turn to `/ng-rollout/<capture_key>/v1/responses`. The default route is `/v1/responses`.
+
+By default, `session.rollout_id` is a fresh UUID and `session.attempt` is zero. Set `rollout_id` to a unique row ID and increment `attempt` on retries. For example, `rollout_id="row-42", attempt=1` gives `session.capture_key == "row-42-a1"`. Attempt zero uses the ID alone. Start IDs with a letter or digit and use only ASCII letters, digits, dots, underscores and hyphens. Gym reserves the suffix `-a<N>` for retries.
+
+`await session.close_agent()` returns the confirmed receipt. It is also available as `session.agent_close_receipt` after verification or context exit. Use its `trajectory` and `agent_observations`, when present, to join the session with `<capture_key>.capture.jsonl`. These records can include prompts, commands and workspace data.
+
 ### Gym episodes and response projections
 
 Use `response_protocol="gym-episode"` on a resource column to interpret Gym's `result` / `failure` envelope. The existing `status` and `failure_kind` continue to describe the call and cleanup. The additional `episode_status`, `episode_failure_kind`, `episode_failure_reason`, `episode_failure_stage`, `episode_terminal`, `reward` and `mask_sample` describe the episode. A returned result is `completed` even when its reward is zero or its sample is masked; filtering and acceptance stay in the workflow. Malformed outcome fields produce a `response` failure, with the original response retained in the artifact.
@@ -334,15 +395,15 @@ Ingest also exposes `rollout_id`, `attempt`, `task_id` and `environment_server`,
 
 ## Current scope
 
-Implemented plugin features are resource/harness HTTP columns, retained native evidence, optional episode-outcome interpretation and projections, task export, and rollout ingestion. Row IDs must be supplied by the workflow; generated attempt IDs are retained in artifacts but are not automatically injected into service requests.
+Implemented plugin features are resource/harness HTTP columns, `GymEpisode` and `gym_task_session`, retained native evidence, optional episode-outcome interpretation and projections, task export, and rollout ingestion. Row IDs must be supplied by the workflow; generated attempt IDs are retained in artifacts but are not automatically injected into service requests.
 
-The optional Pi service has its own runtime and lifecycle. A UserSim session client/probe, DD wrapper, recorder, and environment-specific cleanup shim are not shipped plugin APIs. Whole-episode HTTP calls do not establish support for a UserSim loop inside DD, sandbox sessions, or arbitrary Gym environments. Runtime orchestration and Harbor adapters remain outside this initial integration.
+The optional Pi service has its own runtime and lifecycle. Callers supply running Gym endpoints and choose when to send each turn. The Resources Server provisions the workspace. Runtime orchestration and Harbor adapters remain outside this integration.
 
 ## Proposed follow-up stages
 
 These are technical milestones for discussion, not approved delivery commitments:
 
-1. **UserSim session client/probe:** document the service and cleanup contract; pass a public multi-call conversation with stable identity, downstream evidence, typed failures, cancellation, and zero leaked sessions.
+1. **Multi-turn example.** Exercise `gym_task_session` in a public multi-call conversation with stable identity, downstream evidence, typed failures, cancellation, and zero leaked sessions.
 2. **Shared model admission/accounting:** prove DD and Gym calls to the same model share an admission budget and usage ledger; test rate limits from either caller, cancellation, and separate caller totals.
 3. **Managed worker lifecycle and Slurm planning:** plan service and peak sandbox resources before submission; start each compatible graph once per worker attempt, gate generation on readiness, and verify cleanup on success, startup failure, service crash, cancellation, and retry.
 4. **Sandbox persistence workflow:** pin one sandbox provider and coding harness; create a file in one DD stage, restart the agent service, resume the same conversation/workspace in a follow-up stage, verify the file change and cross-row isolation, and remove owned resources. Define interrupted-turn recovery separately from completed-turn persistence.
