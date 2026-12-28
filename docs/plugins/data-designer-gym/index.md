@@ -80,7 +80,7 @@ Use `GymEpisode.call(..., timeout=...)` for ordered requests to trusted services
 Use `gym_task_session` with a Gym Resources Server that returns `sandbox_access` and an agent that supports `resume_harness_session`. Pass the task ID and task data from the same Gym task row.
 
 ```python
-from data_designer_gym.session import gym_task_session
+from data_designer_gym import gym_task_session
 
 
 async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
@@ -96,9 +96,15 @@ async def solve(resources_endpoint, agent_endpoint, task_id, task_data):
         return first["content"], last["content"], verdict["reward"]
 ```
 
-Send one new message at a time. Each reply contains `content` and `usage`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
+Send one new message at a time. Each reply includes `content`, `usage` and the full agent `response`. Inspect `reply["response"]["output"]` for `function_call` and `function_call_output` items paired by `call_id`. For server-specific operations between turns, use `session.resources.call(...)`. Verification closes the agent and submits the last completed response once. Context exit releases the workspace even if a turn fails or verification is skipped.
 
 `verify(timeout=...)` bounds the grading request. Each close has its own `cleanup_timeout` (10 seconds by default). Invalid timeouts leave the session unchanged. After a failed activation, only a new completed response from the same harness can be graded. Start a fresh session if the first activation returned no harness ID. A masked sample or invalid reward raises `GymCallError` with the verdict in `error.response`.
+
+For model-call capture, enable `observability_enabled` and configure `model_call_capture_dir` on the Gym model server. Pass `use_rollout_prefix=True` to `gym_task_session` to send each turn to `/ng-rollout/<capture_key>/v1/responses`. The default route is `/v1/responses`.
+
+By default, `session.rollout_id` is a fresh UUID and `session.attempt` is zero. Set `rollout_id` to a unique row ID and increment `attempt` on retries. For example, `rollout_id="row-42", attempt=1` gives `session.capture_key == "row-42-a1"`. Attempt zero uses the ID alone. Start IDs with a letter or digit and use only ASCII letters, digits, dots, underscores and hyphens. Gym reserves the suffix `-a<N>` for retries.
+
+`await session.close_agent()` returns the confirmed receipt. It is also available as `session.agent_close_receipt` after verification or context exit. Use its `trajectory` and `agent_observations`, when present, to join the session with `<capture_key>.capture.jsonl`. These records can include prompts, commands and workspace data.
 
 ### Gym episodes and response projections
 

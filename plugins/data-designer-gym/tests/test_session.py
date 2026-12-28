@@ -3,14 +3,15 @@
 
 import asyncio
 import json
+from contextlib import nullcontext
 from functools import partial
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from data_designer_gym import GymCallError, GymEpisode
+from data_designer_gym import GymCallError, GymEpisode, GymTaskSession, gym_task_session
 from data_designer_gym.config import GymRequestConfig
-from data_designer_gym.session import gym_task_session
 
 CLOSE = "/v1/agent_sessions/close"
 RESPOND = "/v1/responses"
@@ -43,8 +44,8 @@ def handle(request, *, failure, calls):
             json={"agent_session_id": "wrong" if failure == "agent" else body["agent_session_id"]},
         )
     assert request.headers["cookie"] == f"session={host}"
-    if route == RESPOND:
-        turn = calls.count(RESPOND)
+    if route.endswith(RESPOND):
+        turn = calls.count(route)
         assert request.extensions["timeout"]["read"] == (600 if turn == 1 else 75)
         assert body == {"input": f"text {turn}"}
         assert request.headers["x-ng-agent-activation"] == str(turn)
@@ -59,21 +60,34 @@ def handle(request, *, failure, calls):
                     "harness_session_id": "other" if failure in ("harness", "interrupted") and turn == 2 else "same",
                 },
                 "output": [
+                    {"type": "function_call", "call_id": "test", "name": "bash", "arguments": "{}"},
+                    {"type": "function_call_output", "call_id": "test", "output": "passed"},
                     {
                         "role": "assistant",
                         "type": "message",
                         "status": "completed",
                         "content": [{"type": "output_text", "text": "done"}],
-                    }
+                    },
                 ],
             },
         )
     if route == CLOSE:
-        return httpx.Response(200, json={**body, "cleanup_confirmed": failure != "close"})
+        if failure == "wrong_close":
+            body["agent_session_id"] = "other"
+        return httpx.Response(
+            200,
+            json={
+                **body,
+                "cleanup_confirmed": failure != "close",
+                "trajectory": {"turns": [1, 2]},
+                "agent_observations": {"records": []},
+            },
+        )
     if route == "/verify":
         assert request.extensions["timeout"]["read"] == 42
         assert calls[-2] == CLOSE
         assert body["name"] == "test" and body["response"]["metadata"]["activation_id"] == "2"
+        assert body["response"]["output"][1]["output"] == "passed"
         if failure == "reward":
             return httpx.Response(200, json={"reward": True})
         return httpx.Response(200, json={"reward": 0, "mask_sample": failure == "verify"})
@@ -89,6 +103,92 @@ def open_session(**kwargs):
         task_data=kwargs.pop("task_data", {"name": "test"}),
         **kwargs,
     )
+
+
+async def capture_session(options):
+    async with open_session(**options) as session:
+        assert isinstance(session, GymTaskSession)
+        assert session.agent_close_receipt is None
+        await session.respond("text 1")
+        reply = await session.respond("text 2", timeout=75)
+        call, output, _ = reply["response"]["output"]
+        assert call["name"] == "bash" and call["call_id"] == output["call_id"]
+        assert output["output"] == "passed"
+        output["output"] = "changed"
+        await session.verify(timeout=42)
+        assert session.agent_close_receipt["trajectory"]["turns"] == [1, 2]
+        assert await session.close_agent() == session.agent_close_receipt
+    assert session.agent_close_receipt["agent_observations"] == {"records": []}
+    return session
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"rollout_id": "row-1"},
+        {"use_rollout_prefix": True},
+        {"use_rollout_prefix": True, "rollout_id": "row_2.3", "attempt": 2},
+    ],
+)
+def test_capture_identity_and_evidence(monkeypatch, options):
+    calls = []
+    handler = Mock(side_effect=partial(handle, failure=None, calls=calls))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)))
+    session = asyncio.run(capture_session(options))
+    bodies = [json.loads(call.args[0].content) for call in handler.call_args_list]
+    session_id = bodies[0]["resources_session_id"]
+    assert bodies[1]["agent_session_id"] == session_id
+    assert session.rollout_id == options.get("rollout_id", session_id)
+    assert session.attempt == options.get("attempt", 0)
+    assert session.capture_key == (
+        f"{session.rollout_id}-a{session.attempt}" if session.attempt else session.rollout_id
+    )
+    route = f"/ng-rollout/{session.capture_key}{RESPOND}" if options.get("use_rollout_prefix") else RESPOND
+    assert calls == ["/seed_session", "/v1/agent_sessions", route, route, CLOSE, "/verify", "/close_session"]
+    for index in (0, 1, 4, 6):
+        assert bodies[index]["episode_id"] == {"rollout_id": session.rollout_id, "attempt": session.attempt}
+
+
+async def check_auto_close(failure):
+    with pytest.raises(GymCallError, match="close was not confirmed") if failure else nullcontext():
+        async with open_session() as session:
+            await session.respond("text 1")
+    if failure:
+        assert session.agent_close_receipt is None
+    else:
+        assert session.agent_close_receipt["cleanup_confirmed"]
+
+
+@pytest.mark.parametrize("failure", [None, "close", "wrong_close"])
+def test_only_confirmed_receipt_after_context_exit(monkeypatch, failure):
+    calls = []
+    transport = httpx.MockTransport(partial(handle, failure=failure, calls=calls))
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
+    asyncio.run(check_auto_close(failure))
+    assert calls[-2:] == [CLOSE, "/close_session"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"rollout_id": ""},
+        {"rollout_id": "../x"},
+        {"rollout_id": "row-a1"},
+        {"rollout_id": 7},
+        {"rollout_id": "a" * 231, "use_rollout_prefix": True},
+        {"attempt": -1},
+        {"attempt": True},
+        {"attempt": 1.5},
+        {"use_rollout_prefix": "false"},
+    ],
+)
+def test_invalid_identity_before_seed(monkeypatch, options):
+    client = Mock()
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    with pytest.raises((TypeError, ValueError), match="rollout|attempt"):
+        asyncio.run(capture_session(options))
+    client.assert_not_called()
 
 
 async def run_session(failure):

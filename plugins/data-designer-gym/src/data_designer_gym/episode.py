@@ -27,6 +27,50 @@ class GymCallError(ValueError):
         self.http_status = http_status
 
 
+def final_assistant_answer(response: dict) -> str:
+    """Extract a terminal assistant message, rejecting unfinished tool loops."""
+    if (
+        response.get("status") not in (None, "completed")
+        or response.get("incomplete_details")
+        or response.get("error")
+        or response.get("required_action")
+    ):
+        raise GymCallError("incomplete", "harness response is not completed")
+    output = response.get("output")
+    if not isinstance(output, list) or not output or not isinstance(output[-1], dict):
+        raise GymCallError("incomplete", "harness response has no terminal assistant message")
+    if not all(isinstance(item, dict) for item in output):
+        raise GymCallError("response", "harness output must contain JSON objects")
+    completed_calls = {
+        item.get("call_id")
+        for item in output
+        if item.get("type") in ("function_call_output", "custom_tool_call_output")
+    }
+    if any(
+        item.get("type") in ("function_call", "custom_tool_call")
+        and (not item.get("call_id") or item["call_id"] not in completed_calls)
+        for item in output
+    ):
+        raise GymCallError("incomplete", "harness response contains a pending tool call")
+    message = output[-1]
+    if (
+        message.get("type") != "message"
+        or message.get("role") != "assistant"
+        or message.get("status") != "completed"
+        or message.get("phase") == "commentary"
+    ):
+        raise GymCallError("incomplete", "harness response ends in an intermediate item")
+    content = message.get("content")
+    if not isinstance(content, list) or not all(isinstance(part, dict) for part in content):
+        raise GymCallError("response", "assistant message content must be a list of objects")
+    text = "".join(
+        part["text"] for part in content if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+    )
+    if not text.strip():
+        raise GymCallError("incomplete", "harness has no final assistant text")
+    return text
+
+
 def _validate_call_timeout(timeout: float | None) -> None:
     if timeout is not None and not 0 < timeout < float("inf"):
         raise ValueError("Gym call timeout must be positive and finite")
